@@ -1,5 +1,6 @@
 import { readFileSync, statSync } from 'node:fs';
 import { globSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
 
 // Phase 0 baseline guards: each limit sits a few percent above the heaviest
 // payload measured when the budget was introduced (home route JS 879 KB, the
@@ -49,13 +50,15 @@ const manifests = globSync('.next/server/app/**/page_client-reference-manifest.j
 if (!manifests.length) throw new Error('No App Router client manifests found; run `npm run build` first.');
 let failed = false;
 for (const manifestFile of manifests) {
-  const source = readFileSync(manifestFile, 'utf8');
-  const jsonStart = source.indexOf(' = {', source.indexOf('] = ')) + 3;
-  // Next terminates this generated assignment with a semicolon. Parse only
-  // the object literal: JSON.parse rejects that otherwise-valid JS terminator.
-  const jsonEnd = source.lastIndexOf('}') + 1;
-  if (jsonStart < 3 || jsonEnd <= jsonStart) throw new Error(`Malformed client reference manifest: ${manifestFile}`);
-  const manifest = JSON.parse(source.slice(jsonStart, jsonEnd));
+  // The manifest is a script that assigns itself to
+  // globalThis.__RSC_MANIFEST, and its shape is Next's to change: 16.5 began
+  // writing it as a compressed program rather than one object literal. Run it
+  // in a sandbox the way Next loads it, instead of picking its text apart.
+  const sandbox = {};
+  sandbox.globalThis = sandbox;
+  runInNewContext(readFileSync(manifestFile, 'utf8'), sandbox);
+  const [manifest] = Object.values(sandbox.__RSC_MANIFEST ?? {});
+  if (!manifest?.clientModules) throw new Error(`Malformed client reference manifest: ${manifestFile}`);
   const chunks = new Set(Object.values(manifest.clientModules)
     .flatMap(module => module.chunks).map(chunk => chunk.replace(/^\/_next\//, '')));
   const bytes = [...chunks].reduce((sum, file) => sum + statSync(`.next/${file}`).size, 0);

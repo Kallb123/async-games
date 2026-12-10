@@ -198,6 +198,11 @@ describe('POST /api/admin/guests/resume', () => {
 });
 
 describe('GET /api/admin/analytics', () => {
+    // A device registered moments ago: the route prunes anything unseen for
+    // STALE_DEVICE_DAYS, so a fixed date here turns these tests red once the
+    // calendar passes it.
+    const REGISTERED_JUST_NOW = new Date().toISOString();
+
     const getDeviceAnalytics = async () => {
         const response = await getAnalytics(get('/api/admin/analytics'));
         return { status: response.status, body: await response.json() as IAdminAnalyticsResponse };
@@ -223,8 +228,8 @@ describe('GET /api/admin/analytics', () => {
                 ...DAVE,
                 privateMetadata: {
                     notificationTokens: [
-                        { token: 'tok_1', timestamp: '2026-09-01T00:00:00.000Z', device: { type: 'mobile', os: 'iPhone', browser: 'Safari' } },
-                        { token: 'tok_2', timestamp: '2026-09-01T00:00:00.000Z', device: { type: 'desktop', os: 'Windows', browser: 'Chrome' } },
+                        { token: 'tok_1', timestamp: REGISTERED_JUST_NOW, device: { type: 'mobile', os: 'iPhone', browser: 'Safari' } },
+                        { token: 'tok_2', timestamp: REGISTERED_JUST_NOW, device: { type: 'desktop', os: 'Windows', browser: 'Chrome' } },
                     ],
                 },
             },
@@ -232,7 +237,7 @@ describe('GET /api/admin/analytics', () => {
                 ...SAM,
                 privateMetadata: {
                     notificationTokens: [
-                        { token: 'tok_3', timestamp: '2026-09-01T00:00:00.000Z', device: { type: 'mobile', os: 'iPhone', browser: 'Safari' } },
+                        { token: 'tok_3', timestamp: REGISTERED_JUST_NOW, device: { type: 'mobile', os: 'iPhone', browser: 'Safari' } },
                     ],
                 },
             },
@@ -259,7 +264,7 @@ describe('GET /api/admin/analytics', () => {
         signIn(ADMIN);
         stubClerkUsers({
             ...DAVE,
-            privateMetadata: { notificationTokens: [{ token: 'tok_1', timestamp: '2026-09-01T00:00:00.000Z' }] },
+            privateMetadata: { notificationTokens: [{ token: 'tok_1', timestamp: REGISTERED_JUST_NOW }] },
         });
 
         const { body } = await getDeviceAnalytics();
@@ -277,7 +282,7 @@ describe('GET /api/admin/analytics', () => {
         stubClerkUsers({
             ...DAVE,
             privateMetadata: {
-                notificationTokens: [{ token: 'tok_1', timestamp: '2026-09-01T00:00:00.000Z', device: { type: 'mobile', os: 'iPhone', browser: 'Safari' } }],
+                notificationTokens: [{ token: 'tok_1', timestamp: REGISTERED_JUST_NOW, device: { type: 'mobile', os: 'iPhone', browser: 'Safari' } }],
             },
         });
 
