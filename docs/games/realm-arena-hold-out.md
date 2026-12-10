@@ -712,6 +712,13 @@ nests' are today.
   battle would end at the round cap. Two steps:
   - First, a scripted policy in the harness: each player's two fastest
     characters raid the nearest standing nest, and the rest guard the Shrine.
+    **Built** (`scripts/lib/realmArenaRaid.ts`): the raiders are the same two all
+    battle (a fallen one isn't replaced, so the guards never follow them out),
+    walk an AP at a time to the cheapest square their weapon fires on a
+    nest from, and attack while they have the AP. The guard is the planner
+    itself, handed a view whose keep is the squares around the Shrine, so
+    "head for the centre" becomes "stay by the Shrine" without touching
+    `ai.ts`. `--raid off` fights the same seeds without it.
   - Later, the team's planner gets an objective term of its own.
 - **Hand-offs.** Battles end at the round cap or before it, so a Hold Out is
   never longer than today's and often shorter. The harness reports the round
@@ -777,14 +784,26 @@ landed". It now names the rally the team earned wherever there is a Shrine
 (`rallyReason`, `rally.ts`). What PR 5 has to do, beyond what §7 says:
 
 - **The harness (`npm run ra-balance`).**
-  - *The raid policy* (§7) comes first. A trial run at version 13 (Solo and
+  - *The raid policy* (§7) comes first, and is built (`--raid on|off`, on by
+    default under rules whose nests produce the Brood). The trial run at version 13 (Solo and
     two players, two battles each) ended every battle at the round cap, so
     tuning without it would tune a mission nobody can win early.
+    With it (Solo, two and three players, eight battles each, seeds 1–8,
+    raid on against `--raid off`), battles end early, but mostly in defeat.
+    The team won 0, 2 and 0 of 8 by raiding (both wins broke the Brood),
+    against 4, 3 and 1 of 8 without. The raiders reach the nests, a
+    Man-at-Arms in Solo by round 2, and break some, but two characters alone
+    by a nest that keeps producing fall within a round or two. Whether that
+    is the policy (raiders who wait for each other, or fight their way
+    there) or the numbers (`CHARACTERS.nest.hp`, `SPAWN_THREAT`) is the first
+    thing the balance below has to answer.
   - *Stars in the report.* §7's targets are star rates, and the report has no
     column for them. It needs each battle's stars (Held, Broke the Brood,
     Unscathed), how often the Brood was broken and by which round, and the
     Shrine's HP at the end. The endings line also needs to tell the Shrine
-    falling apart from the team being overrun.
+    falling apart from the team being overrun. And it counts the Shrine as one
+    of the team's characters ("Team fielded / lost" is 5 for Solo's squad of
+    four), which it shouldn't.
   - *`--enemies` is meaningless for Hold Out at version 13*: `HOLD_OUT_ENEMY`
     makes every Hold Out the Brood's, so the default run fights the same
     battle once per faction under three labels ("vs Swarm" and so on). Under
@@ -1097,3 +1116,4 @@ A `rulebook` pass checks this against `docs/achievements.md`.
 | 0.7 | PR 3 built (§5.6): nests that produce the Brood every round, the Shrine and Mend, the rally earned on a schedule and by breaking a warband, the new ending and its bonus (60 a round, not 50), and Hold Out against the Brood alone, all in rules version 13, unreleased. |
 | 0.8 | PR 4 built (§6.1): stars kept as a won Hold Out ends and sent once it's over, the difficulty's steps for the spawn, the nests and the Shrine, the nests left and the Shrine's HP on the scoreboard, the result by the horde's stages, *Three Stars* and *Three Stars on Hard*, *Broken Tide* and *Scorched Earth* for breaking the Brood, and the guide's, setup's and tutorial's copy, live once version 13 is current. |
 | 0.9 | PRs 1–4 checked against the plan before PR 5: the rally sheet no longer says a wave landed where there is a Shrine. PR 5's list spelt out (§8.2): the harness's star report and its one Brood scenario, a full-horde bench fixture, the database check, what of version 12 to delete and what to keep, and the runner's budget read from the logs. |
+| 0.10 | PR 5's first step built: the harness's raid policy (§7, §8.2), `--raid on\|off`. The two fastest characters of each squad raid the nearest nest all battle, and the planner guards the Shrine. A first trial ends battles early, mostly in defeat. |

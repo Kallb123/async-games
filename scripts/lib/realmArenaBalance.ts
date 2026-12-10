@@ -24,6 +24,7 @@ import { defaultRally, rallyOptionsOf, rallyTotal, reinforcedHp, type RallyActio
 import { ACTION_POINTS, isStanding, isWarband, viewOf, waveArrives, type BattleState } from "../../src/games/RealmArena/rules";
 import { actBy, battleOf, endTurnBy, makeGame, musterAll, play, seededRandomValues } from "../../src/games/RealmArena/testFixtures";
 import { percentile as sortedPercentile } from "../../src/utils/performance";
+import { guardedView, raids, raidTurn } from "./realmArenaRaid";
 
 export type Mission = "holdOut" | "holdTheCentre";
 /** Hold Out's own battlefields by name, or the gate fort for the team's size (§30.9). */
@@ -58,6 +59,14 @@ export interface BalanceScenario {
      * `"off"` is named in it, to see what they do (§40.5).
      */
     temperaments?: "off";
+    /**
+     * Whether the team raids the nests (`--raid`, `realmArenaRaid.ts`): each
+     * player's two fastest characters walk to the nearest standing nest and
+     * break it, the rest guarding the Shrine. Absent is on, and leaves the
+     * scenario's name as it was; `"off"` is named in it. It changes nothing
+     * under rules whose nests don't produce the enemy.
+     */
+    raid?: "off";
     /**
      * Numbers overriding the catalogue's own (`--set`), by path, in path order:
      * `RULES.<KEY>` or `CHARACTERS.<id>.hp` (`parseOverrides`). Applied to the
@@ -227,6 +236,7 @@ export function scenarioKey(s: BalanceScenario): string {
         s.rules !== undefined ? `rules v${s.rules}` : undefined,
         s.rally === "always" ? "rally always" : undefined,
         s.temperaments === "off" ? "temperaments off" : undefined,
+        s.raid === "off" ? "no raid" : undefined,
         s.set && Object.keys(s.set).length > 0 ? `set ${Object.entries(s.set).map(([path, value]) => `${path}=${value}`).join(" ")}` : undefined,
     ].filter(Boolean);
     return `${team} vs ${factionName(s.enemy)} · ${mission}${extras.length ? ` · ${extras.join(", ")}` : ""}`;
@@ -284,6 +294,7 @@ export async function simulateBattle(scenario: BalanceScenario, seed: number, te
     const byRound: RoundCount[] = [];
     const waves: number[] = [];
     const teamFielded = battleOf(game).fighters.filter(fighter => !isWarband(fighter.owner)).length;
+    const raiding = raids(scenario);
 
     for (let turn = 0; !game.complete; turn++) {
         if (turn > rounds * players.length * 2 + 10) throw new Error(`${scenarioKey(scenario)}, seed ${seed}: the battle outlasted its turn limit`);
@@ -295,9 +306,12 @@ export async function simulateBattle(scenario: BalanceScenario, seed: number, te
             const choice = rallyChoiceFor(battleOf(game), players, player, scenario.rally);
             if (!(await play(game, actBy(player, choice))).outcome.validMove) throw new Error(`${scenarioKey(scenario)}, seed ${seed}: ${player}'s rally choice was refused`);
         }
+        // Then the raiders go for the nests, and the planner plays whoever is left as the Shrine's guard.
+        if (raiding) await raidTurn(game, player);
         const cap = ACTION_POINTS * battleOf(game).fighters.filter(fighter => fighter.owner === player && isStanding(fighter)).length;
         for (let step = 0; step < cap && !game.complete; step++) {
-            const action = planner.nextAction(viewOf(battleOf(game), player), player, game.specificGameState.roundsPlayed + 1, undefined, memo);
+            const view = viewOf(battleOf(game), player);
+            const action = planner.nextAction(raiding ? guardedView(view) : view, player, game.specificGameState.roundsPlayed + 1, undefined, memo);
             if (!action) break;
             if (!(await play(game, actBy(player, action))).outcome.validMove) break;
         }
