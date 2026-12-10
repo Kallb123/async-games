@@ -797,25 +797,32 @@ landed". It now names the rally the team earned wherever there is a Shrine
     is the policy (raiders who wait for each other, or fight their way
     there) or the numbers (`CHARACTERS.nest.hp`, `SPAWN_THREAT`) is the first
     thing the balance below has to answer.
-  - *Stars in the report.* §7's targets are star rates, and the report has no
-    column for them. It needs each battle's stars (Held, Broke the Brood,
-    Unscathed), how often the Brood was broken and by which round, and the
-    Shrine's HP at the end. The endings line also needs to tell the Shrine
-    falling apart from the team being overrun. And it counts the Shrine as one
-    of the team's characters ("Team fielded / lost" is 5 for Solo's squad of
-    four), which it shouldn't.
+  - *Stars in the report.* **Built.** §7's targets are star rates, so the report
+    now has a second table after the overview, for any scenario whose battles
+    are scored in stars: the share of battles with at least one, two and three
+    stars (with the win column's 95% intervals), how often each of Held, Broke
+    the Brood and Unscathed was earned, how many battles broke the Brood and
+    by which round on average, and the Shrine's HP at the end. Each sample
+    carries its `stars`, `brokeRound` and `shrineHp` (all optional, so older
+    sample files still merge); Hold the Centre and older rules print no table.
+    The endings line now tells the Shrine falling ("the Shrine fell") from the
+    team being overrun ("overrun"), and the Shrine is no longer counted among
+    the team's characters ("Team fielded / lost", and each round's team count
+    and HP).
   - *`--enemies` is meaningless for Hold Out at version 13*: `HOLD_OUT_ENEMY`
-    makes every Hold Out the Brood's, so the default run fights the same
-    battle once per faction under three labels ("vs Swarm" and so on). Under
-    rules with `HOLD_OUT_ENEMY`, the harness should fight Hold Out once,
-    labelled the Brood, and keep `--enemies` for Hold the Centre.
-  - *What `--set` can't reach.* It already takes every numeric rule
+    makes every Hold Out the Brood's, so the default run fought the same
+    battle once per faction under three labels. **Built:** under rules with
+    `HOLD_OUT_ENEMY`, every Hold Out is fought once, labelled "vs Brood", and
+    `--enemies` only picks Hold the Centre's.
+  - *What `--set` couldn't reach.* **Built.** It already took every numeric rule
     (`RULES.SPAWN_THREAT` for the slope check of §7, `STARTING_HORDE`,
     `SHRINE_HP`, `ROUND_BONUS` and the rest) and any character's HP
-    (`CHARACTERS.nest.hp`). It can't change a character's `threat` or
-    `points`, or `HOLD_OUT_DIFFICULTY`'s steps, which the Brood's prices and
-    Easy and Hard are tuned by. Widen it to those, or tune them by editing the
-    catalogue between runs.
+    (`CHARACTERS.nest.hp`). It now also takes a character's `threat` (only one
+    that has one, so a typo on a character the horde never buys fails) and `points`, and
+    each `HOLD_OUT_DIFFICULTY.<easy|normal|hard>.<spawnThreat|nestHp|shrineHp>`
+    step (negative allowed), which the Brood's prices and Easy and Hard are
+    tuned by. The overrides land on a copy of the catalogue, never the shared
+    one.
 - **Rendering with a full horde** (§4.4, §4.7). Every `ra-bench` fixture is a
   version 12 Hold Out (`bench/realmarena/fixture.ts` builds against the
   Renegades). Add a version 13 fixture with every warband at `HORDE_CAP`,

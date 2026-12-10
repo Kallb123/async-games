@@ -12,8 +12,11 @@
 //   npm run ra-balance -- --rules 12 --rally always       # under a rules version where the rally is a choice, the team always Rallies (default: --rally policy, §39.4)
 //   npm run ra-balance -- --rules 12 --temperaments off   # the Swarm's temperaments (§39.8) on or off in the planner (default: on, as in the game)
 //   npm run ra-balance -- --rules 13 --raid off           # the team's raid on the nests (two fastest characters each, the rest guarding the Shrine) on or off (default: on; changes nothing under rules whose nests don't produce the enemy)
+//   npm run ra-balance -- --rules 13 --enemies swarm      # under rules whose Hold Out is the Brood's (HOLD_OUT_ENEMY, from 13) every Hold Out is fought once, "vs Brood", and --enemies only picks Hold the Centre's
 //   npm run ra-balance -- --rules 12 --set RULES.WAVE_GROWTH_POINTS=25,CHARACTERS.broodQueen.hp=24 # override numbers in that version's catalogue, in every worker, before any battle
-//                                                         # (RULES.<KEY> for a numeric rule, CHARACTERS.<id>.hp; refused otherwise; named in the scenario, so runs never merge)
+//   npm run ra-balance -- --rules 13 --set CHARACTERS.skitterling.threat=2,HOLD_OUT_DIFFICULTY.hard.nestHp=5 # the Brood's prices, and Easy's and Hard's steps
+//                                                         # (RULES.<KEY> for a numeric rule; CHARACTERS.<id>.<hp|threat|points>, a threat only on a character that has one;
+//                                                         # HOLD_OUT_DIFFICULTY.<easy|normal|hard>.<spawnThreat|nestHp|shrineHp>; refused otherwise; named in the scenario, so runs never merge)
 //   npm run ra-balance -- --team-planner main            # the team plays main's planner, the warbands this checkout's
 //   npm run ra-balance -- --shard 2/4 --out samples-2.json # one quarter of the battles, every sample kept
 //   npm run ra-balance -- --merge samples-*.json          # the report for samples already fought
@@ -41,7 +44,7 @@ import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { COOP_PLAYERS, FACTION_IDS, fitsCoop, type BattleSize, type Difficulty, type FactionId } from "../src/games/RealmArena/characters";
-import { CURRENT_RULESET_VERSION, rulesetFor } from "../src/games/RealmArena/rulesets";
+import { CURRENT_RULESET_VERSION, ruleValuesOf, rulesetFor } from "../src/games/RealmArena/rulesets";
 import { COOP_MAPS } from "../src/games/RealmArena/maps/holdOut";
 import {
     formatReport, parseOverrides, scenarioKey, simulateBattle, summariseAll,
@@ -98,9 +101,11 @@ function jobsFrom(args: MatrixArgs): Job[] {
     // Checked here against the catalogue being fought, so a typo fails before a battle does; named in the scenario when given.
     const set = args.set === undefined ? {} : parseOverrides(args.set, rules);
 
+    // Under rules whose Hold Out is one faction's (`HOLD_OUT_ENEMY`, the Brood's from version 13) every Hold Out is that battle whatever the enemy picked, so it's fought once, under that name; --enemies stays for Hold the Centre.
+    const holdOutEnemy = ruleValuesOf({ rulesVersion: rules ?? CURRENT_RULESET_VERSION }).HOLD_OUT_ENEMY;
     const scenarios = new Map<string, BalanceScenario>();
     for (const mission of missions) for (const map of mission === "holdOut" ? maps : ["gate" as const])
-        for (const team of teams) for (const enemy of enemies) for (const count of players) for (const difficulty of difficulties) for (const size of sizes) for (const fog of fogs) {
+        for (const team of teams) for (const enemy of mission === "holdOut" && holdOutEnemy ? [holdOutEnemy] : enemies) for (const count of players) for (const difficulty of difficulties) for (const size of sizes) for (const fog of fogs) {
             const scenario: BalanceScenario = { players: count, team, enemy, mission, map, difficulty, size, fog, ...(rules !== undefined ? { rules } : {}), ...(rally === "always" ? { rally } : {}), ...(temperaments === "off" ? { temperaments } : {}), ...(raid === "off" ? { raid } : {}), ...(Object.keys(set).length > 0 ? { set } : {}) };
             // A team of four fits only Hold Out on a battlefield of its own (§37), and refused here rather than fought as a free-for-all.
             if (!fitsCoop(count, { mission, map: map === "gate" ? undefined : map })) {

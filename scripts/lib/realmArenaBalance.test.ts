@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { nextAction } from "../../src/games/RealmArena/ai";
+import { battleOf, makeGame, musterAll } from "../../src/games/RealmArena/testFixtures";
 import { ruleValuesOf, rulesetFor } from "../../src/games/RealmArena/rulesets";
 import {
     applyOverrides, formatReport, parseOverrides, percentile, scenarioKey, settingsOf, simulateBattle, summarise, summariseAll, wilson,
@@ -34,6 +35,8 @@ describe("the balance harness's scenarios", () => {
             .toBe("3 players vs Realm · Hold the Centre · Hard, Large battle, fog");
         expect(scenarioKey({ ...SOLO, players: 2, team: "miners", enemy: "miners" })).toBe("2 players as Miners vs Miners · Hold Out (Sacked Fort)");
         // The rally policy (§39.4) is the default and unsaid; Rally always is named.
+        // The Brood is in the catalogue of the rules that have it, and in none other.
+        expect(scenarioKey({ ...SOLO, rules: 13, enemy: "brood" })).toBe("1 player (Solo) vs Brood · Hold Out (Ruined Fort) · rules v13");
         expect(scenarioKey({ ...SOLO, rules: 12, rally: "policy" })).toBe("1 player (Solo) vs Swarm · Hold Out (Ruined Fort) · rules v12");
         expect(scenarioKey({ ...SOLO, rules: 12, rally: "always" })).toBe("1 player (Solo) vs Swarm · Hold Out (Ruined Fort) · rules v12, rally always");
         // The temperaments (§39.8) are on by default and unsaid; off is named.
@@ -61,6 +64,64 @@ describe("the balance harness's rally choice (§39.4)", () => {
             expect(battle.waves.length).toBeGreaterThan(0);
         }
     }, 60_000);
+});
+
+describe("the balance harness's stars (realm-arena-hold-out.md §7)", () => {
+    const BROOD: Partial<BattleSample> = { scenario: "brood", rounds: 15 };
+
+    it("keeps the Shrine out of the team's counts, and reads its HP and the stars at the end", async () => {
+        const battle = await simulateBattle({ ...SOLO, rules: 13, size: "small", enemy: "brood" }, 2);
+        const game = makeGame(["p1"], {}, settingsOf({ ...SOLO, rules: 13, size: "small", enemy: "brood" }));
+        await musterAll(game);
+        const squad = battleOf(game).fighters.filter(fighter => fighter.owner === "p1").length;
+        expect(battleOf(game).fighters.some(fighter => fighter.owner === "shrine")).toBe(true);
+        expect(battle.teamFielded).toBe(squad);
+        expect(battle.teamDowned).toBeLessThanOrEqual(squad);
+        expect(Math.max(...battle.byRound.map(count => count.team), 0)).toBeLessThanOrEqual(squad);
+        expect(typeof battle.shrineHp).toBe("number");
+        expect(battle.shrineHp).toBeGreaterThanOrEqual(0);
+        expect(Array.isArray(battle.stars)).toBe(true);
+        if (!battle.won) expect(battle.stars).toEqual([]);
+        if (battle.stars!.includes("broke")) expect(battle.brokeRound).toBe(battle.endedRound);
+    }, 60_000);
+
+    it("adds the stars up over a scenario, and leaves them out of one whose samples have none", () => {
+        const stats = summarise([
+            sample({ ...BROOD, won: true, detail: "broke the Brood in round 9", endedRound: 9, stars: ["held", "broke", "unscathed"], brokeRound: 9, shrineHp: 30 }),
+            sample({ ...BROOD, won: true, detail: "held the Shrine for all 15 rounds", endedRound: 15, stars: ["held"], shrineHp: 10 }),
+            sample({ ...BROOD, won: true, detail: "broke the Brood in round 13", endedRound: 13, stars: ["held", "broke"], brokeRound: 13, shrineHp: 12 }),
+            sample({ ...BROOD, detail: "the Shrine fell in round 7", endedRound: 7, stars: [], shrineHp: 0 }),
+        ]);
+        expect(stats.stars).toMatchObject({ atLeast: [0.75, 0.5, 0.25], byStar: { held: 0.75, broke: 0.5, unscathed: 0.25 }, broken: 2, brokeMean: 11, shrineHpMean: 13 });
+        expect(stats.stars!.atLeastLow[0]).toBeLessThan(0.75);
+        expect(stats.stars!.atLeastHigh[0]).toBeGreaterThan(0.75);
+        expect(summarise([sample({})]).stars).toBeUndefined();
+        // A scenario with a win-less Brood has none broken and a Shrine at 0.
+        expect(summarise([sample({ ...BROOD, stars: [], shrineHp: 0 })]).stars).toMatchObject({ atLeast: [0, 0, 0], broken: 0, brokeMean: undefined, shrineHpMean: 0 });
+    });
+
+    it("tells the Shrine falling from the team being overrun in the endings", () => {
+        const stats = summarise([
+            sample({ detail: "the Shrine fell in round 7", stars: [] }), sample({ detail: "the Shrine fell in round 4", stars: [] }),
+            sample({ detail: "overrun in round 6", stars: [] }), sample({ won: true, detail: "broke the Brood in round 12, on Hard", stars: ["held", "broke"] }),
+            sample({ won: true, detail: "held the Shrine for all 15 rounds", stars: ["held"] }),
+        ]);
+        expect(stats.endings).toEqual([
+            { detail: "the Shrine fell", count: 2 }, { detail: "overrun", count: 1 }, { detail: "broke the Brood", count: 1 }, { detail: "held the Shrine for all 15 rounds", count: 1 },
+        ]);
+    });
+
+    it("prints the stars table only when a scenario has stars", () => {
+        expect(formatReport(summariseAll([sample({})]))).not.toContain("Stars (Normal targets");
+        const report = formatReport(summariseAll([
+            sample({ ...BROOD, won: true, detail: "broke the Brood in round 9", endedRound: 9, stars: ["held", "broke"], brokeRound: 9, shrineHp: 12 }),
+            sample({ scenario: "centre" }),
+        ]));
+        expect(report).toContain("### Stars (Normal targets §7: ★ 70–85%, ★★ 35–55%, ★★★ 10–25%)");
+        expect(report).toContain("| Scenario | ★ | ★★ | ★★★ | Held | Broke the Brood | Unscathed | Brood broken (mean round) | Shrine HP at end |");
+        expect(report).toContain("| brood | 100% (21%–100%) | 100% (21%–100%) | 0% (0%–79%) | 100% | 100% | 0% | 1 (round 9.0) | 12.0 |");
+        expect(report.split("### Stars")[1].split("### brood")[0]).not.toContain("| centre |");
+    });
 });
 
 describe("the balance harness's team planner", () => {
@@ -140,9 +201,28 @@ describe("the balance harness's overrides (--set)", () => {
         // A rule that is null in the version fought isn't a number there.
         expect(() => parseOverrides("RULES.BANK_CAP=3", 8)).toThrow(/numeric rule/);
         for (const bad of ["RULES.NOPE=1", "RULES.COVER_PENALTY=1", "RULES.ARMOUR=x", "RULES.ARMOUR=", "RULES.ARMOUR=Infinity", "RULES.ARMOUR",
-            "CHARACTERS.nobody.hp=3", "CHARACTERS.knight.points=3", "CHARACTERS.knight.hp=0", "ABILITIES.heal.hp=3", "RULES.ARMOUR=1,RULES.ARMOUR=2"]) {
+            "CHARACTERS.nobody.hp=3", "CHARACTERS.knight.hp=0", "CHARACTERS.knight.range=3", "CHARACTERS.knight.points=-1", "ABILITIES.heal.hp=3", "RULES.ARMOUR=1,RULES.ARMOUR=2"]) {
             expect(() => parseOverrides(bad, 12), bad).toThrow(/--set/);
         }
+    });
+
+    it("takes a character's points and threat, and a difficulty step's numbers, in the versions that have them", () => {
+        expect(parseOverrides("CHARACTERS.knight.points=3,CHARACTERS.broodSkitterling.threat=2,HOLD_OUT_DIFFICULTY.hard.shrineHp=-15,HOLD_OUT_DIFFICULTY.easy.spawnThreat=0", 13)).toEqual({
+            "CHARACTERS.knight.points": 3, "CHARACTERS.broodSkitterling.threat": 2, "HOLD_OUT_DIFFICULTY.easy.spawnThreat": 0, "HOLD_OUT_DIFFICULTY.hard.shrineHp": -15,
+        });
+        expect(parseOverrides("CHARACTERS.knight.points=3", 12)).toEqual({ "CHARACTERS.knight.points": 3 });
+        // A threat only on a character the horde buys, and none below 0 for threat or points.
+        expect(() => parseOverrides("CHARACTERS.knight.threat=2", 13)).toThrow(/no threat/);
+        expect(() => parseOverrides("CHARACTERS.broodSkitterling.threat=-1", 13)).toThrow(/below 0/);
+        expect(() => parseOverrides("CHARACTERS.broodSkitterling.points=-1", 13)).toThrow(/below 0/);
+        expect(() => parseOverrides("CHARACTERS.broodSkitterling.hp=0", 13)).toThrow(/above 0/);
+        for (const bad of ["HOLD_OUT_DIFFICULTY.brutal.nestHp=1", "HOLD_OUT_DIFFICULTY.hard.armour=1", "HOLD_OUT_DIFFICULTY.hard.nestHp.x=1", "HOLD_OUT_DIFFICULTY.hard=1"]) {
+            expect(() => parseOverrides(bad, 13), bad).toThrow(/HOLD_OUT_DIFFICULTY\.<easy/);
+        }
+        // Version 12 has no difficulty steps to move.
+        expect(() => parseOverrides("HOLD_OUT_DIFFICULTY.hard.nestHp=1", 12)).toThrow(/no HOLD_OUT_DIFFICULTY/);
+        // The refusal for any other path lists every form.
+        expect(() => parseOverrides("NOPE=1", 13)).toThrow(/RULES\.<KEY>, CHARACTERS\.<id>\.<hp\|threat\|points> or HOLD_OUT_DIFFICULTY/);
     });
 
     it("names the overrides in the scenario", () => {
@@ -165,6 +245,24 @@ describe("the balance harness's overrides (--set)", () => {
             applyOverrides({ rules: 12 });
             expect(ruleValuesOf({ rulesVersion: 12 }).WAVE_GROWTH_POINTS).toBe(v11.growth12);
             expect(rulesetFor(12).CHARACTERS.knight.hp).toBe(v11.hp12);
+        } finally {
+            applyOverrides({});
+        }
+    });
+
+    it("moves a character's several fields and a difficulty step on a copy, at version 13 only, and puts them back", () => {
+        const before = { skitter: { ...rulesetFor(13).CHARACTERS.broodSkitterling }, hard: { ...ruleValuesOf({ rulesVersion: 13 }).HOLD_OUT_DIFFICULTY!.hard }, steps: ruleValuesOf({ rulesVersion: 13 }).HOLD_OUT_DIFFICULTY };
+        try {
+            applyOverrides({ rules: 13, set: { "CHARACTERS.broodSkitterling.threat": 5, "CHARACTERS.broodSkitterling.points": 7, "HOLD_OUT_DIFFICULTY.hard.nestHp": 9, "HOLD_OUT_DIFFICULTY.hard.shrineHp": -4 } });
+            expect(rulesetFor(13).CHARACTERS.broodSkitterling).toMatchObject({ ...before.skitter, threat: 5, points: 7 });
+            expect(ruleValuesOf({ rulesVersion: 13 }).HOLD_OUT_DIFFICULTY!.hard).toEqual({ ...before.hard, nestHp: 9, shrineHp: -4 });
+            expect(ruleValuesOf({ rulesVersion: 13 }).HOLD_OUT_DIFFICULTY!.easy).toEqual(before.steps!.easy);
+            // The shared catalogue's own objects were never written to.
+            expect(before.steps!.hard).toEqual(before.hard);
+            expect(rulesetFor(12).CHARACTERS.broodSkitterling?.threat).not.toBe(5);
+            applyOverrides({});
+            expect(rulesetFor(13).CHARACTERS.broodSkitterling).toEqual(before.skitter);
+            expect(ruleValuesOf({ rulesVersion: 13 }).HOLD_OUT_DIFFICULTY).toBe(before.steps);
         } finally {
             applyOverrides({});
         }
