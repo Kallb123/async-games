@@ -852,6 +852,15 @@ landed". It now names the rally the team earned wherever there is a Shrine
   against the round a good team breaks the Brood in. Record the runs in
   [`realm-arena-balance.md`](./realm-arena-balance.md), in a version 13 section
   of their own.
+  *First pass, measured; nothing tuned yet* (`realm-arena-balance.md`, "Rules
+  version 13"). As registered the harness team wins 0%, 22% and 0% (Solo, two
+  and three players), and the slope check fails: one step of `SPAWN_THREAT`
+  moves two players by 22–44 points, and nest HP is a cliff (Solo 0% at 10 HP,
+  59% at 8, at spawn 2). Under the raid every win breaks the Brood, so ★ = ★★
+  = ★★★; with the raid off the team holds (53%, 97%, 91% at spawn 2) but never
+  breaks it; one raider a player costs two players 59 of those points. No
+  setting reaches §7's star mix with this team. `--raid <n>` now sends that many
+  raiders a player (`0` keeps the guards by the Shrine with nobody raiding).
 - **The database check** (§6.1). Before *Broken Tide* and *Scorched Earth*
   change, look for `AchievementUnlock` rows for `realmarena.broken-tide` and
   `realmarena.scorched-earth`. If anyone holds either, that achievement needs a

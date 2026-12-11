@@ -12,6 +12,7 @@
 //   npm run ra-balance -- --rules 12 --rally always       # under a rules version where the rally is a choice, the team always Rallies (default: --rally policy, §39.4)
 //   npm run ra-balance -- --rules 12 --temperaments off   # the Swarm's temperaments (§39.8) on or off in the planner (default: on, as in the game)
 //   npm run ra-balance -- --rules 13 --raid off           # the team's raid on the nests (two fastest characters each, the rest guarding the Shrine) on or off (default: on; changes nothing under rules whose nests don't produce the enemy)
+//   npm run ra-balance -- --rules 13 --raid 1             # how many of each player's characters raid, if not two
 //   npm run ra-balance -- --rules 13 --enemies swarm      # under rules whose Hold Out is the Brood's (HOLD_OUT_ENEMY, from 13) every Hold Out is fought once, "vs Brood", and --enemies only picks Hold the Centre's
 //   npm run ra-balance -- --rules 12 --set RULES.WAVE_GROWTH_POINTS=25,CHARACTERS.broodQueen.hp=24 # override numbers in that version's catalogue, in every worker, before any battle
 //   npm run ra-balance -- --rules 13 --set CHARACTERS.skitterling.threat=2,HOLD_OUT_DIFFICULTY.hard.nestHp=5 # the Brood's prices, and Easy's and Hard's steps
@@ -46,6 +47,7 @@ import { parseArgs } from "node:util";
 import { COOP_PLAYERS, FACTION_IDS, fitsCoop, type BattleSize, type Difficulty, type FactionId } from "../src/games/RealmArena/characters";
 import { CURRENT_RULESET_VERSION, ruleValuesOf, rulesetFor } from "../src/games/RealmArena/rulesets";
 import { COOP_MAPS } from "../src/games/RealmArena/maps/holdOut";
+import { DEFAULT_RAIDERS } from "./lib/realmArenaRaid";
 import {
     formatReport, parseOverrides, scenarioKey, simulateBattle, summariseAll,
     type BalanceScenario, type BattleSample, type CoopMapChoice, type Mission, type Planner, type RallyPolicy, type TeamPlanner,
@@ -65,6 +67,15 @@ function oneOf<T extends string>(name: string, values: string[], allowed: readon
         if (!allowed.includes(value as T)) throw new Error(`--${name}: "${value}" isn't one of ${allowed.join(", ")}`);
     }
     return values as T[];
+}
+
+/** `--raid`: on (the default, left unnamed), off, or how many of each player's characters raid. */
+function raidArg(value: string | undefined): "off" | number | undefined {
+    if (value === undefined || value === "on") return undefined;
+    if (value === "off") return "off";
+    const count = Number(value);
+    if (!Number.isInteger(count) || count < 0) throw new Error(`--raid: "${value}" isn't on, off or a number of raiders`);
+    return count === DEFAULT_RAIDERS ? undefined : count;
 }
 
 /** What the command line says to fight: each a comma-separated list but the runs and the first seed. */
@@ -95,8 +106,8 @@ function jobsFrom(args: MatrixArgs): Job[] {
     // `on` is the default and leaves the scenario's name as it was; `off` is named in it.
     const temperaments = args.temperaments === undefined ? undefined : oneOf("temperaments", [args.temperaments], ["on", "off"])[0];
 
-    // `on` is the default and leaves the scenario's name as it was; `off` is named in it.
-    const raid = args.raid === undefined ? undefined : oneOf("raid", [args.raid], ["on", "off"])[0];
+    // `on` is the default and leaves the scenario's name as it was; `off` is named in it, and so is a number of raiders other than the default.
+    const raid = raidArg(args.raid);
 
     // Checked here against the catalogue being fought, so a typo fails before a battle does; named in the scenario when given.
     const set = args.set === undefined ? {} : parseOverrides(args.set, rules);
@@ -106,7 +117,7 @@ function jobsFrom(args: MatrixArgs): Job[] {
     const scenarios = new Map<string, BalanceScenario>();
     for (const mission of missions) for (const map of mission === "holdOut" ? maps : ["gate" as const])
         for (const team of teams) for (const enemy of mission === "holdOut" && holdOutEnemy ? [holdOutEnemy] : enemies) for (const count of players) for (const difficulty of difficulties) for (const size of sizes) for (const fog of fogs) {
-            const scenario: BalanceScenario = { players: count, team, enemy, mission, map, difficulty, size, fog, ...(rules !== undefined ? { rules } : {}), ...(rally === "always" ? { rally } : {}), ...(temperaments === "off" ? { temperaments } : {}), ...(raid === "off" ? { raid } : {}), ...(Object.keys(set).length > 0 ? { set } : {}) };
+            const scenario: BalanceScenario = { players: count, team, enemy, mission, map, difficulty, size, fog, ...(rules !== undefined ? { rules } : {}), ...(rally === "always" ? { rally } : {}), ...(temperaments === "off" ? { temperaments } : {}), ...(raid !== undefined ? { raid } : {}), ...(Object.keys(set).length > 0 ? { set } : {}) };
             // A team of four fits only Hold Out on a battlefield of its own (§37), and refused here rather than fought as a free-for-all.
             if (!fitsCoop(count, { mission, map: map === "gate" ? undefined : map })) {
                 throw new Error(`--players ${count} doesn't fit ${scenarioKey(scenario)}: a team of ${count} needs --missions holdOut with --maps sackedFort or sunkenVillage`);

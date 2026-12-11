@@ -24,7 +24,7 @@ import { defaultRally, rallyOptionsOf, rallyTotal, reinforcedHp, type RallyActio
 import { ACTION_POINTS, HOLD_OUT_STAR_INFO, HOLD_OUT_STARS, isStanding, isWarband, SHRINE_OWNER, shrineOf, viewOf, waveArrives, type BattleState, type Fighter, type HoldOutStar } from "../../src/games/RealmArena/rules";
 import { actBy, battleOf, endTurnBy, makeGame, musterAll, play, seededRandomValues } from "../../src/games/RealmArena/testFixtures";
 import { percentile as sortedPercentile } from "../../src/utils/performance";
-import { guardedView, raids, raidTurn } from "./realmArenaRaid";
+import { DEFAULT_RAIDERS, guardedView, raids, raidTurn } from "./realmArenaRaid";
 
 export type Mission = "holdOut" | "holdTheCentre";
 /** Hold Out's own battlefields by name, or the gate fort for the team's size (§30.9). */
@@ -63,10 +63,12 @@ export interface BalanceScenario {
      * Whether the team raids the nests (`--raid`, `realmArenaRaid.ts`): each
      * player's two fastest characters walk to the nearest standing nest and
      * break it, the rest guarding the Shrine. Absent is on, and leaves the
-     * scenario's name as it was; `"off"` is named in it. It changes nothing
-     * under rules whose nests don't produce the enemy.
+     * scenario's name as it was; `"off"` is named in it, and so is a number,
+     * which sends that many of each player's characters instead of two (none
+     * leaves only the guards by the Shrine). It changes nothing under rules
+     * whose nests don't produce the enemy.
      */
-    raid?: "off";
+    raid?: "off" | number;
     /**
      * Numbers overriding the catalogue's own (`--set`), by path, in path order:
      * `RULES.<KEY>`, `CHARACTERS.<id>.<hp|threat|points>` or
@@ -276,7 +278,7 @@ export function scenarioKey(s: BalanceScenario): string {
         s.rules !== undefined ? `rules v${s.rules}` : undefined,
         s.rally === "always" ? "rally always" : undefined,
         s.temperaments === "off" ? "temperaments off" : undefined,
-        s.raid === "off" ? "no raid" : undefined,
+        s.raid === "off" ? "no raid" : typeof s.raid === "number" ? `${s.raid} raider${s.raid === 1 ? "" : "s"} each` : undefined,
         s.set && Object.keys(s.set).length > 0 ? `set ${Object.entries(s.set).map(([path, value]) => `${path}=${value}`).join(" ")}` : undefined,
     ].filter(Boolean);
     return `${team} vs ${factionName(s.enemy, s.rules)} · ${mission}${extras.length ? ` · ${extras.join(", ")}` : ""}`;
@@ -350,7 +352,7 @@ export async function simulateBattle(scenario: BalanceScenario, seed: number, te
             if (!(await play(game, actBy(player, choice))).outcome.validMove) throw new Error(`${scenarioKey(scenario)}, seed ${seed}: ${player}'s rally choice was refused`);
         }
         // Then the raiders go for the nests, and the planner plays whoever is left as the Shrine's guard.
-        if (raiding) await raidTurn(game, player);
+        if (raiding) await raidTurn(game, player, typeof scenario.raid === "number" ? scenario.raid : DEFAULT_RAIDERS);
         const cap = ACTION_POINTS * battleOf(game).fighters.filter(fighter => fighter.owner === player && isStanding(fighter)).length;
         for (let step = 0; step < cap && !game.complete; step++) {
             const view = viewOf(battleOf(game), player);
