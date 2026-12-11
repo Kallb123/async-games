@@ -17,7 +17,8 @@
 //                      default) and three (the 3D experiment); --against draws its ref with the first
 //   --scenarios <a,b>  any of load, idle, wave, pan, turn, select, enemy-turn (default: all)
 //   --runs <n>         runs of each scenario per checkout (default 3); medians are reported
-//   --fixture <name>   holdout (default), holdout-fog, or holdout-8k / holdout-16k (the same
+//   --fixture <name>   holdout (default), holdout-fog, holdout-horde (rules version 13's Brood,
+//                      every warband at HORDE_CAP), or holdout-8k / holdout-16k (the same
 //                      battle on a Sacked Fort grown to 8,464 / 16,384 tiles), from fixtures/
 //   --cpu <n>          CPU slowdown (default 4, as perf:journeys uses)
 //   --parts <n>        play only the enemy turn's first <n> parts

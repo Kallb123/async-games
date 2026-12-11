@@ -35,6 +35,7 @@ const BATTLES = [
     { id: 'holdout-fog', label: 'Hold Out in fog', description: 'The same battle in fog of war: 31 figures in sight.', load: () => import('../../../../bench/realmarena/fixtures/holdout-fog.json').then(module => module.default) },
     { id: 'holdout-8k', label: 'Hold Out, 8k tiles', description: 'The same battle on a Sacked Fort grown to 8,464 tiles.', load: () => import('../../../../bench/realmarena/fixtures/holdout-8k.json').then(module => module.default) },
     { id: 'holdout-16k', label: 'Hold Out, 16k tiles', description: 'The same battle on a Sacked Fort grown to 16,384 tiles: a bigger game\'s scale.', load: () => import('../../../../bench/realmarena/fixtures/holdout-16k.json').then(module => module.default) },
+    { id: 'holdout-horde', label: 'Hold Out, full horde', description: 'Rules version 13 against the Brood: 91 figures, every warband at 16 minions.', load: () => import('../../../../bench/realmarena/fixtures/holdout-horde.json').then(module => module.default) },
 ] as const;
 type Battle = typeof BATTLES[number]['id'];
 

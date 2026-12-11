@@ -150,12 +150,25 @@ container can run it as it stands.
     (§7). The bench registers the bigger fort under the Sacked Fort's own id,
     both while the battle is played and before the board draws, so no code in
     the game knows.
+  - `holdout-horde` is rules version 13's Hold Out against the Brood
+    ([`realm-arena-hold-out.md`](./games/realm-arena-hold-out.md) §4.4), the
+    same team on the same fort: 91 figures, 75 of them warband, every warband
+    with a nest standing at `HORDE_CAP` (16) minions, and a 6-part enemy turn.
+    The battle is moved on to round 10, one round is played with the warbands'
+    banked threat topped up so the nests buy all they have room for, and then
+    each horde is topped up to the cap on the free squares nearest its nests.
+    The page draws it by its own rules version (`rulesVersion` and
+    `nestSquares` from the fixture), as the board screen does.
 
   Generating them is reproducible: the rolls come from a seed, and the clock
   stands still, so the warbands' two-second planning guard never cuts a turn
   short on a busy machine. The same rules therefore write the same bytes.
   Regenerate them only on purpose, since numbers taken against one fixture
-  don't compare with numbers taken against another.
+  don't compare with numbers taken against another. `npm run ra-bench:fixture -- holdout-horde`
+  writes only the fixtures it names. The version 12 fixtures no longer
+  regenerate on today's engine (a rally is owed, and since command version 13
+  the warband's turn is a command of its own); the script now handles both,
+  but rewriting them would break every comparison taken against them.
 - **`bench/realmarena/run.ts`** is the runner. It bundles the page with
   esbuild against a checkout's `src/` (React DOM's profiling build, so
   `<Profiler>` reports commits) and serves it with that checkout's

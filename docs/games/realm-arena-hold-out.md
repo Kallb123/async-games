@@ -357,8 +357,9 @@ the board, and their strikes follow one after another, quickly.
   and its run of minion strikes into another (`partsOf`). A run of walks by
   different characters in one part sets off together, and a run of strikes
   follows one after another at a quicker step (`timeline`).
-- **Still to measure** (§4.4): whether a phone can read the board with the full
-  horde, and `ra-bench` with one. Both belong with the balance in PR 5, before
+- **Measured in PR 5** (§8.2): `ra-bench` with a full horde, on the
+  `holdout-horde` fixture. Whether a phone can read the board with one is
+  still for a person on a real phone, through the admin renderer lab, before
   `HORDE_CAP` is set.
 
 ---
@@ -823,11 +824,28 @@ landed". It now names the rally the team earned wherever there is a Shrine
     step (negative allowed), which the Brood's prices and Easy and Hard are
     tuned by. The overrides land on a copy of the catalogue, never the shared
     one.
-- **Rendering with a full horde** (§4.4, §4.7). Every `ra-bench` fixture is a
-  version 12 Hold Out (`bench/realmarena/fixture.ts` builds against the
-  Renegades). Add a version 13 fixture with every warband at `HORDE_CAP`,
-  measure it on the isometric and 3D boards, and check a phone can still read
-  the board before `HORDE_CAP` is set.
+- **Rendering with a full horde** (§4.4, §4.7). **Built:** the
+  `holdout-horde` fixture (`npm run ra-bench -- --fixture holdout-horde`, and
+  in the admin renderer lab): three players against the Brood on the Sacked
+  Fort, large and hard, at rules version 13, with every warband at `HORDE_CAP`
+  — 91 figures, 75 of them warband (`docs/realm-arena-rendering.md` §2.1). The
+  bench page used to draw every battle by the current rules, so the Brood's
+  characters crashed the board; it now draws a fixture by its own rules
+  version. Measured headless on a 4× slowed Pixel 7, three runs, against the
+  version 12 `holdout` fixture (42 figures):
+  - *Loading* costs the same: the board drawn in about 0.9 s (isometric) and
+    2.1 s (3D) either way.
+  - *The enemy turn* is where the horde costs. On the isometric board it
+    plays at 13 fps (28 on version 12), with about 400 ms of every second
+    blocked (180 on version 12) and each part running 0.9 s past its cue
+    (0.7 s). It is 6 parts and 22 s, against 15 parts and 45 s, since the swarm
+    step moves the minions as one part. On the 3D board it plays at 12 fps
+    (14), but without a GPU that is software WebGL, so read its CPU numbers
+    only.
+  - *Still open:* whether a phone can read the board (a person on a real
+    phone, through the renderer lab), and whether the isometric board's
+    enemy turn at 13 fps is acceptable or needs work before `HORDE_CAP` is
+    set at 16.
 - **Balance**, to §7's targets, then revisit `BROKEN_TIDE_BY_ROUND` (§6.1)
   against the round a good team breaks the Brood in. Record the runs in
   [`realm-arena-balance.md`](./realm-arena-balance.md), in a version 13 section
@@ -1124,3 +1142,4 @@ A `rulebook` pass checks this against `docs/achievements.md`.
 | 0.8 | PR 4 built (§6.1): stars kept as a won Hold Out ends and sent once it's over, the difficulty's steps for the spawn, the nests and the Shrine, the nests left and the Shrine's HP on the scoreboard, the result by the horde's stages, *Three Stars* and *Three Stars on Hard*, *Broken Tide* and *Scorched Earth* for breaking the Brood, and the guide's, setup's and tutorial's copy, live once version 13 is current. |
 | 0.9 | PRs 1–4 checked against the plan before PR 5: the rally sheet no longer says a wave landed where there is a Shrine. PR 5's list spelt out (§8.2): the harness's star report and its one Brood scenario, a full-horde bench fixture, the database check, what of version 12 to delete and what to keep, and the runner's budget read from the logs. |
 | 0.10 | PR 5's first step built: the harness's raid policy (§7, §8.2), `--raid on\|off`. The two fastest characters of each squad raid the nearest nest all battle, and the planner guards the Shrine. A first trial ends battles early, mostly in defeat. |
+| 0.11 | PR 5's third step built: the `holdout-horde` bench fixture, every warband at `HORDE_CAP`, measured on the isometric and 3D boards (§8.2). The bench now draws a battle by its own rules version. The full horde halves the isometric board's frame rate in the enemy turn; loading is unchanged. |
