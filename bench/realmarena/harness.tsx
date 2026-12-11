@@ -115,11 +115,11 @@ export function BenchBoard({ fixture, Board }: { fixture: Fixture; Board: Board 
     const { fighters, ghosts, clouds, blasted } = view.shown;
     const blastedKey = blasted.join(",");
     const field = useMemo(() => battlefieldOf(fixture.after.map, blastedKey ? blastedKey.split(",").map(Number) : [], fixture.after), [fixture.after, blastedKey]);
-    const fog = fixture.after.fog;
-    const battle = battleFrom(field, { fighters, fog, clouds, seats, coop: true });
+    const { fog, rulesVersion, nestSquares } = fixture.after;
+    const battle = battleFrom(field, { fighters, fog, clouds, seats, coop: true, rulesVersion });
     const unseen = useMemo(
-        () => fog ? unseenSquares(battleFrom(field, { fighters, fog: true, seats, coop: true }), viewer) : null,
-        [fog, field, fighters, seats, viewer],
+        () => fog ? unseenSquares(battleFrom(field, { fighters, fog: true, seats, coop: true, rulesVersion }), viewer) : null,
+        [fog, field, fighters, seats, viewer, rulesVersion],
     );
     const selected = fighters.find(fighter => fighter.id === view.selectedId);
     const colourFor = (owner: string) => coopColourOf(viewer, owner);
@@ -136,9 +136,11 @@ export function BenchBoard({ fixture, Board }: { fixture: Fixture; Board: Board 
                         unseen={unseen}
                         clouds={clouds}
                         sides={battle.sides}
+                        rulesVersion={rulesVersion}
                         owners={[...seats, ...warbandsFor(seats)]}
                         waveDue={view.waveDue}
                         showCentre={false}
+                        nestSquares={nestSquares}
                         viewerId={viewer}
                         colourFor={colourFor}
                         nameFor={owner => owner}
@@ -163,7 +165,7 @@ function setView(change: Partial<View>) {
 /** The viewer's own End turn coming back, played as the page plays it: a part at a time, each with its own focus, a beat between. */
 async function enemyTurn(fixture: Fixture, maxParts: number): Promise<PartTiming[]> {
     const { viewer, before, after, step } = fixture;
-    const parts = reviewParts(after.map, step, { fighters: before.fighters, blasted: before.blasted }, after.fighters)
+    const parts = reviewParts(after.map, step, { fighters: before.fighters, blasted: before.blasted }, after.fighters, { rulesVersion: after.rulesVersion })
         .filter(part => part.cues.length > 0)
         .slice(0, maxParts);
     const timings: PartTiming[] = [];

@@ -216,14 +216,18 @@ export function scriptedAction(game: RealmArenaTestGame, fighter: Fighter): Acti
     return { kind: "move", fighter: fighter.id, path: pathTo(reach, best)!.squares };
 }
 
-/** One battle turn by the script: every action it can find, then End turn. */
+/** A rally the player on turn owes (§39.4, realm-arena-hold-out.md §5.3) chosen by default; nothing if none is owed. */
+export async function takeRally(game: RealmArenaTestGame): Promise<void> {
+    const player = game.currentTurn;
+    if (!owesRally(game.specificGameState, player)) return;
+    const choice = defaultRally(battleOf(game), game.specificGameState.seats, player);
+    if (!(await play(game, actBy(player, choice))).outcome.validMove) throw new Error(`${player}'s rally was refused`);
+}
+
+/** One battle turn by the script: a rally owed, every action it can find, then End turn. */
 export async function playScriptedTurn(game: RealmArenaTestGame): Promise<void> {
     const player = game.currentTurn;
-    // A rally owed (§39.4, rules version 12) is chosen first, by default.
-    if (owesRally(game.specificGameState, player)) {
-        const choice = defaultRally(battleOf(game), game.specificGameState.seats, player);
-        if (!(await play(game, actBy(player, choice))).outcome.validMove) throw new Error(`${player}'s rally was refused`);
-    }
+    await takeRally(game);
     for (let step = 0; step < 40 && !game.complete; step++) {
         const action = battleOf(game).fighters
             .filter(one => one.owner === player && isStanding(one))
