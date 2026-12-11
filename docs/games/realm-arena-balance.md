@@ -547,6 +547,127 @@ ships with 25.
   over fifteen rounds is the noisiest cell (27–72% across the growths, not in
   order), and it sits at about 40% on Normal either way.
 
+## Rules version 13: Hold Out against the Brood (hold-out §7, §8.2)
+
+Version 13 makes Hold Out a fight against the Brood, whose nests produce it
+every round, around a Shrine the team must keep
+([`realm-arena-hold-out.md`](./realm-arena-hold-out.md) §5). §7's targets are
+star rates on Normal: ★ (a win) in 70–85% of battles, ★★ in 35–55%, ★★★ in
+10–25%. A win earns Held; breaking every nest earns Broke the Brood; the Shrine
+above half its HP earns Unscathed.
+
+**Method.** `npm run ra-balance -- --rules 13 --players 1,2,3 --runs 32`:
+Solo on the Ruined Fort, two and three players on the Sacked Fort, Normal,
+Normal size, no fog, seeds 1–32 a cell, at 2645a73 (step 3 merged) with this
+step's `--raid <n>`. Each lever is a `--set` override. A cell of 32 has a 95%
+interval of about ±17 points in the middle, so read the large gaps. Each cell
+below is ★ / ★★ / ★★★.
+
+### Where it starts
+
+The catalogue as registered (spawn 3 a nest, nests 15 HP, a starting horde of
+10), with the harness's raid on (each player's two fastest characters raid,
+the rest guard the Shrine):
+
+| Cell | ★ / ★★ / ★★★ | Ended (mean round) |
+|---|---|---:|
+| Solo, Ruined Fort | 0 / 0 / 0 | 10.0 |
+| 2 players, Sacked Fort | 22 / 22 / 22 | 9.9 |
+| 3 players, Sacked Fort | 0 / 0 / 0 | 9.8 |
+
+Every loss is the team overrun, not the Shrine falling (one battle in 96). The
+team loses a character and a half a round from round 2, and the Brood stands at
+15–35 characters all battle. **Every win is a Brood broken around round 6–7**,
+which also leaves the Shrine untouched, so ★ = ★★ = ★★★: there is no way to
+win by holding.
+
+### The slope check fails
+
+§7 asks that one step of `SPAWN_THREAT` move the win rate by under 15 points
+before anything is tuned:
+
+| `SPAWN_THREAT` | Solo | 2 players | 3 players |
+|---:|---|---|---|
+| 1 | 6 / 6 / 0 | 88 / 84 / 84 | 16 / 6 / 6 |
+| 2 | 0 / 0 / 0 | 44 / 44 / 44 | 0 / 0 / 0 |
+| **3** | **0 / 0 / 0** | **22 / 22 / 22** | **0 / 0 / 0** |
+
+Two players move 22 and 44 points a step; Solo and three players hardly move
+at all because they hardly win. The mission is the all-or-nothing race §7
+warned of: under the raid, it is whether the raiders break the nests before the
+team is worn down.
+
+### The other levers, one at a time
+
+Under the raid, everything else as registered:
+
+| Lever | Solo | 2 players | 3 players |
+|---|---|---|---|
+| Nests 10 HP | 0 / 0 / 0 | 59 / 59 / 59 | 16 / 13 / 13 |
+| Nests 8 HP | 28 / 28 / 28 | 100 / 100 / 100 | 44 / 44 / 44 |
+| Nests 6 HP | 31 / 31 / 31 | 100 / 100 / 100 | 44 / 44 / 44 |
+| Starting horde 5 | 0 / 0 / 0 | 53 / 53 / 53 | 3 / 3 / 3 |
+| Spawn never rises (`SPAWN_STEP_ROUNDS` 99) | 0 / 0 / 0 | 25 / 25 / 25 | 0 / 0 / 0 |
+| `HORDE_CAP` 10 | 3 / 0 / 0 | 25 / 25 / 25 | 0 / 0 / 0 |
+| `HORDE_REAL_CAP` 2 | 0 / 0 / 0 | 13 / 13 / 13 | 0 / 0 / 0 |
+| Spawn 2, nests 10 HP | 0 / 0 / 0 | 88 / 88 / 84 | 22 / 22 / 19 |
+| Spawn 2, nests 8 HP | 59 / 59 / 59 | 97 / 97 / 97 | 59 / 59 / 59 |
+| Spawn 1, nests 12 HP | 0 / 0 / 0 | 97 / 97 / 97 | 34 / 31 / 19 |
+| Spawn 1, nests 25 HP | 6 / 6 / 0 | 25 / 22 / 19 | 0 / 0 / 0 |
+
+**Nest HP is the lever, and it is a cliff.** Solo goes from none to 59% between
+10 and 8 HP at spawn 2: it is whether two raiders break a nest in a turn or
+two, before the nest's own production downs them. The horde's size, its cap on
+real characters and the starting horde barely move anything. Whatever the
+numbers, ★ = ★★ = ★★★ under the raid, since the team only ever wins by
+breaking the Brood.
+
+### The raid is what loses, not the Brood
+
+The same seeds with the team's planner left alone (`--raid off`, which plays
+toward the keep as in every other Hold Out), and with the guards by the Shrine
+but nobody raiding (`--raid 0`, new in this step):
+
+| Team | Spawn | Solo | 2 players | 3 players |
+|---|---:|---|---|---|
+| No raid | 3 | 25 / 25 / 3 | 59 / 34 / 0 | 3 / 0 / 0 |
+| No raid | 2 | 53 / 53 / 3 | 97 / 91 / 0 | 91 / 78 / 0 |
+| No raid | 1 | 100 / 100 / 16 | 100 / 97 / 0 | 97 / 94 / 0 |
+| Guards, no raiders (`--raid 0`) | 2 | 75 / 47 / 0 | 53 / 41 / 0 | 53 / 38 / 0 |
+| One raider each (`--raid 1`) | 3 | 0 / 0 / 0 | 3 / 3 / 0 | 0 / 0 / 0 |
+| One raider each (`--raid 1`) | 2 | 3 / 0 / 0 | 38 / 38 / 0 | 9 / 3 / 0 |
+| Two raiders each (the default) | 2 | 0 / 0 / 0 | 44 / 44 / 44 | 0 / 0 / 0 |
+
+- **A team that stays home holds.** At spawn 2 the unraiding team wins 53%,
+  97% and 91%, mostly with the Shrine above half, so the Brood's pressure is
+  survivable; it never breaks the Brood, so ★★★ stays near nothing.
+- **Sending anyone out costs more than it earns.** One raider a player (a
+  quarter of the team) takes two players from 97% to 38% and three from 91% to
+  9%. Character for character the team has no margin: lose one of four and the
+  attrition runs away. That is the cliff again, from the other side.
+- **The guard's crowding by the Shrine hurts teams, and helps Solo.** With
+  nobody raiding, guarding within two squares of the Shrine (`--raid 0`)
+  instead of the planner's own keep costs two players 44 points and three
+  players 38, and gains Solo 22. (Measured once with a scratch switch that
+  dropped the guard's view while raiding: one raider each then won 31%, 31% and
+  3% at spawn 2, so the raid's cost isn't the crowding alone.)
+
+### What it says
+
+- **No setting of the registered levers reaches §7's star mix with this
+  harness team.** The targets want a team that mostly holds (★ about 78%), often
+  with the Shrine above half (★★ about 45%), and sometimes breaks the Brood
+  (★★★ about 17%). The harness team either stays home and never breaks it, or
+  raids and wins only by breaking it.
+- **The slope check fails**, both on `SPAWN_THREAT` and on nest HP, so by §7
+  the mission has to change before it is tuned, or the harness's team has to
+  play it the way §7's targets imagine.
+- **Solo and three players lag two players everywhere.** At every setting tried
+  two players win the most; nothing in the catalogue scales the Brood by team
+  size except the Shrine's HP and the elites' counts.
+
+No number in `catalogues/v13.ts` changes in this step.
+
 ## How each lever was built
 
 For re-running: each was an environment switch in a scratch worktree.

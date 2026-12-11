@@ -32,8 +32,10 @@ describe("the raid policy", () => {
         expect(raids({ ...SOLO, mission: "holdTheCentre" })).toBe(false);
     });
 
-    it("names only a raid that is off", () => {
+    it("names only a raid that is off or sends another number", () => {
         expect(scenarioKey({ ...SOLO, raid: "off" })).toBe(`${scenarioKey(SOLO)}, no raid`);
+        expect(scenarioKey({ ...SOLO, raid: 1 })).toBe(`${scenarioKey(SOLO)}, 1 raider each`);
+        expect(scenarioKey({ ...SOLO, raid: 0 })).toBe(`${scenarioKey(SOLO)}, 0 raiders each`);
         expect(scenarioKey(SOLO)).not.toContain("raid");
     });
 
@@ -51,6 +53,9 @@ describe("the raid policy", () => {
         const fallen = battle.fighters.map(fighter => fighter.id === raiders[0].id ? { ...fighter, hp: 0 } : fighter);
         const next = raidersOf({ ...battle, fighters: fallen }, "p1");
         expect(next.map(fighter => fighter.id)).toEqual(raiders.map(fighter => fighter.id));
+        // Another number of raiders is the fastest that many, the same order.
+        expect(raidersOf(battle, "p1", 1)).toEqual(raiders.slice(0, 1));
+        expect(raidersOf(battle, "p1", 0)).toEqual([]);
     });
 
     it("walks a raider towards the nearest nest", async () => {
