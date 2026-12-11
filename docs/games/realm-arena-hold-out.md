@@ -358,9 +358,9 @@ the board, and their strikes follow one after another, quickly.
   different characters in one part sets off together, and a run of strikes
   follows one after another at a quicker step (`timeline`).
 - **Measured in PR 5** (§8.2): `ra-bench` with a full horde, on the
-  `holdout-horde` fixture. Whether a phone can read the board with one is
-  still for a person on a real phone, through the admin renderer lab, before
-  `HORDE_CAP` is set.
+  `holdout-horde` fixture, and on a real phone through the admin renderer
+  lab, where the 3D board ran at about 88 fps. Rendering clears a
+  `HORDE_CAP` of 16.
 
 ---
 
@@ -842,10 +842,12 @@ landed". It now names the rally the team earned wherever there is a Shrine
     step moves the minions as one part. On the 3D board it plays at 12 fps
     (14), but without a GPU that is software WebGL, so read its CPU numbers
     only.
-  - *Still open:* whether a phone can read the board (a person on a real
-    phone, through the renderer lab), and whether the isometric board's
-    enemy turn at 13 fps is acceptable or needs work before `HORDE_CAP` is
-    set at 16.
+  - *On a real phone* (2026-12-11, the admin renderer lab, a Mali-G78
+    Android phone, 3D board): every scenario ran at about 88 fps, with a p95
+    frame gap of 11 ms, no long tasks in the enemy turn and none longer
+    than 92 ms elsewhere. It looked perfectly smooth. The isometric board is
+    essentially retired, so its 13 fps headless doesn't hold `HORDE_CAP` back:
+    rendering clears 16.
 - **Balance**, to §7's targets, then revisit `BROKEN_TIDE_BY_ROUND` (§6.1)
   against the round a good team breaks the Brood in. Record the runs in
   [`realm-arena-balance.md`](./realm-arena-balance.md), in a version 13 section
@@ -1142,4 +1144,4 @@ A `rulebook` pass checks this against `docs/achievements.md`.
 | 0.8 | PR 4 built (§6.1): stars kept as a won Hold Out ends and sent once it's over, the difficulty's steps for the spawn, the nests and the Shrine, the nests left and the Shrine's HP on the scoreboard, the result by the horde's stages, *Three Stars* and *Three Stars on Hard*, *Broken Tide* and *Scorched Earth* for breaking the Brood, and the guide's, setup's and tutorial's copy, live once version 13 is current. |
 | 0.9 | PRs 1–4 checked against the plan before PR 5: the rally sheet no longer says a wave landed where there is a Shrine. PR 5's list spelt out (§8.2): the harness's star report and its one Brood scenario, a full-horde bench fixture, the database check, what of version 12 to delete and what to keep, and the runner's budget read from the logs. |
 | 0.10 | PR 5's first step built: the harness's raid policy (§7, §8.2), `--raid on\|off`. The two fastest characters of each squad raid the nearest nest all battle, and the planner guards the Shrine. A first trial ends battles early, mostly in defeat. |
-| 0.11 | PR 5's third step built: the `holdout-horde` bench fixture, every warband at `HORDE_CAP`, measured on the isometric and 3D boards (§8.2). The bench now draws a battle by its own rules version. The full horde halves the isometric board's frame rate in the enemy turn; loading is unchanged. |
+| 0.11 | PR 5's third step built: the `holdout-horde` bench fixture, every warband at `HORDE_CAP`, measured on the isometric and 3D boards (§8.2). The bench now draws a battle by its own rules version. The full horde halves the isometric board's frame rate in the enemy turn; loading is unchanged. On a real phone the 3D board runs it at about 88 fps, and the isometric board is essentially retired, so rendering clears `HORDE_CAP` 16. |
