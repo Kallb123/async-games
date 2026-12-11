@@ -14,14 +14,14 @@
 // checkout's, so the change shows as the warbands' alone.
 
 import { nextAction, temperamentSwitch, turnMemo } from "../../src/games/RealmArena/ai";
-import { DIFFICULTY_NAMES, BATTLE_SIZE_NAMES, FACTIONS, type BattleSize, type Difficulty, type FactionId } from "../../src/games/RealmArena/characters";
+import { DIFFICULTY_NAMES, BATTLE_SIZE_NAMES, type BattleSize, type Difficulty, type FactionId } from "../../src/games/RealmArena/characters";
 import type { RealmArenaSettings } from "../../src/games/RealmArena/RealmArenaModels";
 import { battlefieldById, mapFor, type CoopMap } from "../../src/games/RealmArena/maps";
 import { CURRENT_RULESET_VERSION, overrideRulesetForExperiment, rulesetFor, type RealmArenaRuleset } from "../../src/games/RealmArena/rulesets";
 import type { RealmArenaRuleValues } from "../../src/games/RealmArena/ruleValues";
 import { battleRoundsOf, owesRally } from "../../src/games/RealmArena/RealmArenaLogic";
 import { defaultRally, rallyOptionsOf, rallyTotal, reinforcedHp, type RallyAction } from "../../src/games/RealmArena/rally";
-import { ACTION_POINTS, isStanding, isWarband, viewOf, waveArrives, type BattleState } from "../../src/games/RealmArena/rules";
+import { ACTION_POINTS, HOLD_OUT_STAR_INFO, HOLD_OUT_STARS, isStanding, isWarband, SHRINE_OWNER, shrineOf, viewOf, waveArrives, type BattleState, type Fighter, type HoldOutStar } from "../../src/games/RealmArena/rules";
 import { actBy, battleOf, endTurnBy, makeGame, musterAll, play, seededRandomValues } from "../../src/games/RealmArena/testFixtures";
 import { percentile as sortedPercentile } from "../../src/utils/performance";
 import { guardedView, raids, raidTurn } from "./realmArenaRaid";
@@ -69,7 +69,8 @@ export interface BalanceScenario {
     raid?: "off";
     /**
      * Numbers overriding the catalogue's own (`--set`), by path, in path order:
-     * `RULES.<KEY>` or `CHARACTERS.<id>.hp` (`parseOverrides`). Applied to the
+     * `RULES.<KEY>`, `CHARACTERS.<id>.<hp|threat|points>` or
+     * `HOLD_OUT_DIFFICULTY.<step>.<field>` (`parseOverrides`). Applied to the
      * rules version being fought before each battle, in whichever process fights
      * it. Absent is the catalogue as registered, and leaves the scenario's name
      * as it was; the overrides are named in it, so samples fought under
@@ -81,28 +82,50 @@ export interface BalanceScenario {
 /** The optional numeric rule values (`RealmArenaRuleValues`): absent from older catalogues, but a rule the engine reads whenever it's there. */
 const OPTIONAL_NUMERIC_RULES = ["WAVE_GROWTH_POINTS", "WAVE_CAP", "NEST_POINTS"] as const satisfies readonly (keyof RealmArenaRuleValues)[];
 
-/** Refuses a `--set` path or value the version fought can't take: not a numeric rule, an unknown character, a non-positive HP, or any other path. */
+/** The character fields `--set` may change: `hp` above 0, and the Brood's `threat` and every character's `points` from 0 up. */
+const CHARACTER_FIELDS = ["hp", "threat", "points"] as const;
+type CharacterField = (typeof CHARACTER_FIELDS)[number];
+
+/** The difficulty steps `--set` may reach, and the three numbers each carries (`HoldOutDifficulty`). */
+const DIFFICULTY_STEPS = ["easy", "normal", "hard"] as const;
+const DIFFICULTY_FIELDS = ["spawnThreat", "nestHp", "shrineHp"] as const;
+
+/** Every path form `--set` accepts, as its refusals say them. */
+const OVERRIDE_FORMS = "RULES.<KEY>, CHARACTERS.<id>.<hp|threat|points> or HOLD_OUT_DIFFICULTY.<easy|normal|hard>.<spawnThreat|nestHp|shrineHp>";
+
+/** Refuses a `--set` path or value the version fought can't take: not a numeric rule, an unknown character or field, an HP at or below 0, a negative threat or points, a threat on a character without one, a difficulty the version lacks, or any other path. */
 function checkOverride(path: string, value: number, ruleset: RealmArenaRuleset, rulesVersion: number): void {
     const parts = path.split(".");
     if (parts[0] === "RULES" && parts.length === 2) {
         const key = parts[1] as keyof RealmArenaRuleValues;
         const known = Object.hasOwn(ruleset.RULES, key) ? typeof ruleset.RULES[key] === "number" : (OPTIONAL_NUMERIC_RULES as readonly string[]).includes(key);
         if (!known) throw new Error(`--set: "${path}" isn't a numeric rule of rules version ${rulesVersion}`);
-    } else if (parts[0] === "CHARACTERS" && parts.length === 3 && parts[2] === "hp") {
-        if (!Object.hasOwn(ruleset.CHARACTERS, parts[1])) throw new Error(`--set: "${path}": rules version ${rulesVersion} has no character "${parts[1]}"`);
-        if (value <= 0) throw new Error(`--set: "${path}" must be above 0`);
+    } else if (parts[0] === "CHARACTERS" && parts.length === 3 && (CHARACTER_FIELDS as readonly string[]).includes(parts[2])) {
+        const [, id, field] = parts as [string, string, CharacterField];
+        if (!Object.hasOwn(ruleset.CHARACTERS, id)) throw new Error(`--set: "${path}": rules version ${rulesVersion} has no character "${id}"`);
+        if (field === "hp" && value <= 0) throw new Error(`--set: "${path}" must be above 0`);
+        if (field !== "hp" && value < 0) throw new Error(`--set: "${path}" can't be below 0`);
+        // A threat prices a character the horde buys; a typo on one it never buys would change nothing, so it fails.
+        if (field === "threat" && ruleset.CHARACTERS[id as keyof RealmArenaRuleset["CHARACTERS"]].threat === undefined) throw new Error(`--set: "${path}": "${id}" has no threat in rules version ${rulesVersion}`);
+    } else if (parts[0] === "HOLD_OUT_DIFFICULTY" && parts.length === 3 && (DIFFICULTY_STEPS as readonly string[]).includes(parts[1]) && (DIFFICULTY_FIELDS as readonly string[]).includes(parts[2])) {
+        if (!ruleset.RULES.HOLD_OUT_DIFFICULTY) throw new Error(`--set: "${path}": rules version ${rulesVersion} has no HOLD_OUT_DIFFICULTY`);
     } else {
-        throw new Error(`--set: "${path}" isn't RULES.<KEY> or CHARACTERS.<id>.hp`);
+        throw new Error(`--set: "${path}" isn't ${OVERRIDE_FORMS}`);
     }
 }
 
 /**
  * What `--set` may change, and what it takes effect on: the numeric values of
- * `rulesVersion`'s `RULES` (and the optional ones above), and a character's
- * `hp`, which is also the HP a Reinforce returns it at (half, `reinforcedHp`).
+ * `rulesVersion`'s `RULES` (and the optional ones above); a character's `hp`,
+ * which is also the HP a Reinforce returns it at (half, `reinforcedHp`), its
+ * `points` (what a warband's wave and a knock-out are priced in) and, for a
+ * character the horde buys, its `threat` (what a nest's hatching buys it at);
+ * and a `HOLD_OUT_DIFFICULTY` step's `spawnThreat`, `nestHp` and `shrineHp`,
+ * which Easy and Hard are tuned by (any number, a negative one included).
  * The engine reads every one of them through `ruleValuesOf(game)` /
- * `rulesetOf(game)` — a module constant like `TEAM_HP_FACTOR` is only what the
- * guide prints — so each takes effect in a battle. Anything else is refused:
+ * `rulesetOf(game)` / `holdOutDifficultyOf(game)` — a module constant like
+ * `TEAM_HP_FACTOR` is only what the guide prints — so each takes effect in a
+ * battle. Anything else is refused:
  * a value that isn't a plain number (`BANK_CAP: null`, `COVER_PENALTY`, the lists).
  * Returns the overrides in path order.
  */
@@ -140,11 +163,18 @@ export function applyOverrides(scenario: Pick<BalanceScenario, "rules" | "set">)
     for (const [path, value] of Object.entries(scenario.set)) checkOverride(path, value, base, version);
     const rules: Record<string, unknown> = { ...base.RULES };
     const characters: Record<string, unknown> = { ...base.CHARACTERS };
+    let difficulty: Record<string, Record<string, number>> | undefined;
     for (const [path, value] of Object.entries(scenario.set)) {
-        const [group, id] = path.split(".");
+        const [group, id, field] = path.split(".");
         if (group === "RULES") rules[id] = value;
-        else characters[id] = { ...base.CHARACTERS[id as keyof RealmArenaRuleset["CHARACTERS"]], hp: value };
+        else if (group === "CHARACTERS") characters[id] = { ...characters[id] as object, [field]: value };
+        else {
+            // Copied once, steps and all, so the frozen catalogue's own steps are never written to.
+            difficulty ??= Object.fromEntries(Object.entries(base.RULES.HOLD_OUT_DIFFICULTY!).map(([step, numbers]) => [step, { ...numbers }]));
+            difficulty[id][field] = value;
+        }
     }
+    if (difficulty) rules.HOLD_OUT_DIFFICULTY = difficulty;
     overrideRulesetForExperiment(version, { ...base, RULES: rules as unknown as RealmArenaRuleValues, CHARACTERS: characters as unknown as RealmArenaRuleset["CHARACTERS"] });
     overriddenVersion = version;
 }
@@ -220,6 +250,16 @@ export interface BattleSample {
     enemyDowned: number;
     /** The rounds a wave landed as. */
     waves: number[];
+    /**
+     * The stars the win earned (`specificGameState.stars`, set by the engine on a
+     * won Hold Out whose nests produce the enemy): empty on a loss there, absent
+     * where the mission has none. Optional so samples fought before stars still merge.
+     */
+    stars?: HoldOutStar[];
+    /** The round the Brood broke in, when the stars say it did (the round the battle ended in). */
+    brokeRound?: number;
+    /** The Shrine's HP at the end, never below 0; absent where there's no Shrine. */
+    shrineHp?: number;
     ms: number;
 }
 
@@ -227,7 +267,7 @@ export interface BattleSample {
 export function scenarioKey(s: BalanceScenario): string {
     const seats = s.players === 1 ? "1 player (Solo)" : `${s.players} players`;
     // A Realm team, as every scenario was before the team could choose, is left unsaid.
-    const team = s.team === "realm" ? seats : `${seats} as ${factionName(s.team)}`;
+    const team = s.team === "realm" ? seats : `${seats} as ${factionName(s.team, s.rules)}`;
     const mission = s.mission === "holdOut" ? `Hold Out (${s.map === "gate" ? "gate fort" : battlefieldById(mapFor(s.players, true, s.map)).name})` : "Hold the Centre";
     const extras = [
         s.difficulty !== "normal" ? DIFFICULTY_NAMES[s.difficulty] : undefined,
@@ -239,11 +279,11 @@ export function scenarioKey(s: BalanceScenario): string {
         s.raid === "off" ? "no raid" : undefined,
         s.set && Object.keys(s.set).length > 0 ? `set ${Object.entries(s.set).map(([path, value]) => `${path}=${value}`).join(" ")}` : undefined,
     ].filter(Boolean);
-    return `${team} vs ${factionName(s.enemy)} · ${mission}${extras.length ? ` · ${extras.join(", ")}` : ""}`;
+    return `${team} vs ${factionName(s.enemy, s.rules)} · ${mission}${extras.length ? ` · ${extras.join(", ")}` : ""}`;
 }
 
-/** A faction as a scenario's name says it: "Realm", "Swarm", "Miners". */
-const factionName = (id: FactionId) => FACTIONS[id].name.replace(/^The /, "");
+/** A faction as a scenario's name says it: "Realm", "Swarm", "Miners", and "Brood" under the rules that have one (a computer-only faction is in the catalogue fought, not in today's). */
+const factionName = (id: FactionId, rules?: number) => rulesetFor(rules ?? CURRENT_RULESET_VERSION).FACTIONS[id].name.replace(/^The /, "");
 
 /** What the host would have chosen to set this battle up. */
 export function settingsOf(s: BalanceScenario): RealmArenaSettings {
@@ -270,6 +310,9 @@ export function seedRolls(seed: number): void {
     globalThis.crypto.getRandomValues = seededRandomValues(seed);
 }
 
+/** Whether a fighter is one of the team's characters: not a warband's, and not the Shrine, which the team defends but never musters. */
+const isTeamCharacter = (fighter: Pick<Fighter, "owner">) => !isWarband(fighter.owner) && fighter.owner !== SHRINE_OWNER;
+
 /** The seats of a team of `players`. */
 const seatsFor = (players: number) => Array.from({ length: players }, (_, k) => `p${k + 1}`);
 
@@ -293,7 +336,7 @@ export async function simulateBattle(scenario: BalanceScenario, seed: number, te
     const rounds = battleRoundsOf(game.specificGameState);
     const byRound: RoundCount[] = [];
     const waves: number[] = [];
-    const teamFielded = battleOf(game).fighters.filter(fighter => !isWarband(fighter.owner)).length;
+    const teamFielded = battleOf(game).fighters.filter(isTeamCharacter).length;
     const raiding = raids(scenario);
 
     for (let turn = 0; !game.complete; turn++) {
@@ -323,22 +366,26 @@ export async function simulateBattle(scenario: BalanceScenario, seed: number, te
             // Counted after the wave that lands as the next round begins, so a
             // round's enemy count includes the characters it brought.
             const fighters = battleOf(game).fighters.filter(isStanding);
-            const teamStanding = fighters.filter(fighter => !isWarband(fighter.owner));
-            byRound.push({ team: teamStanding.length, enemy: fighters.length - teamStanding.length, teamHp: teamStanding.reduce((sum, fighter) => sum + fighter.hp, 0) });
+            const teamStanding = fighters.filter(isTeamCharacter);
+            byRound.push({ team: teamStanding.length, enemy: fighters.filter(fighter => isWarband(fighter.owner)).length, teamHp: teamStanding.reduce((sum, fighter) => sum + fighter.hp, 0) });
             if (scenario.mission === "holdOut" && waveArrives(roundAfter + 1, rounds)) waves.push(roundAfter + 1);
         }
     }
 
     const fighters = battleOf(game).fighters;
     const enemy = fighters.filter(fighter => isWarband(fighter.owner));
-    const teamFighters = fighters.filter(fighter => !isWarband(fighter.owner));
+    const teamFighters = fighters.filter(isTeamCharacter);
+    const shrine = shrineOf(battleOf(game));
+    // The engine sets the stars on a win alone; a battle with a Shrine is one that is scored in stars, so a loss there earns none.
+    const stars = game.specificGameState.stars ?? (shrine ? [] : undefined);
+    const endedRound = Math.min(game.specificGameState.roundsPlayed + 1, rounds);
     return {
         scenario: scenarioKey(scenario) + (team ? ` · team plays ${team.label}` : ""),
         ...(team ? { teamPlanner: team.label } : {}),
         seed,
         won: game.endReason === "teamwin",
         detail: game.endDetail ?? "",
-        endedRound: Math.min(game.specificGameState.roundsPlayed + 1, rounds),
+        endedRound,
         rounds,
         byRound,
         teamFielded,
@@ -346,6 +393,8 @@ export async function simulateBattle(scenario: BalanceScenario, seed: number, te
         teamDowned: teamFighters.filter(fighter => !isStanding(fighter)).length,
         enemyDowned: enemy.filter(fighter => !isStanding(fighter)).length,
         waves,
+        ...(stars ? { stars: [...stars], ...(stars.includes("broke") ? { brokeRound: endedRound } : {}) } : {}),
+        ...(shrine ? { shrineHp: Math.max(0, shrine.hp) } : {}),
         ms: Math.round(performance.now() - started),
     };
 }
@@ -384,6 +433,24 @@ export interface ScenarioStats {
     /** How often each ending's words came up, commonest first, with the round stripped from "overrun in round 6". */
     endings: { detail: string; count: number }[];
     msMean: number;
+    /** Only for a scenario whose battles are scored in stars (a Hold Out against nests that produce the enemy); undefined otherwise. */
+    stars?: StarStats;
+}
+
+/** A Hold Out's stars (realm-arena-hold-out.md §6, §7), added up over a scenario's battles. */
+export interface StarStats {
+    /** The share of battles earning at least 1, at least 2 and all 3 stars: a win is the first. */
+    atLeast: [number, number, number];
+    /** The 95% Wilson interval on each of those shares. */
+    atLeastLow: [number, number, number];
+    atLeastHigh: [number, number, number];
+    /** For each star, the share of battles that earned it. */
+    byStar: Record<HoldOutStar, number>;
+    /** How many battles broke the Brood, and the round they broke it in, on average (undefined with none). */
+    broken: number;
+    brokeMean?: number;
+    /** The Shrine's HP at the end, on average over the battles that had one; undefined with none. */
+    shrineHpMean?: number;
 }
 
 const mean = (values: readonly number[]) => values.length === 0 ? 0 : values.reduce((sum, value) => sum + value, 0) / values.length;
@@ -402,6 +469,25 @@ export function wilson(wins: number, n: number): { low: number; high: number } {
     const spread = z * Math.sqrt(p * (1 - p) / n + z * z / (4 * n * n));
     const denominator = 1 + z * z / n;
     return { low: Math.max(0, (centre - spread) / denominator), high: Math.min(1, (centre + spread) / denominator) };
+}
+
+/** The stars block of a scenario whose samples carry stars; undefined for one that doesn't (Hold the Centre, or older samples). */
+function starStatsOf(samples: readonly BattleSample[]): StarStats | undefined {
+    if (!samples.some(sample => sample.stars)) return undefined;
+    const earned = (sample: BattleSample) => sample.stars?.length ?? 0;
+    const counts = [1, 2, 3].map(least => samples.filter(sample => earned(sample) >= least).length);
+    const intervals = counts.map(count => wilson(count, samples.length));
+    const broke = samples.filter(sample => sample.stars?.includes("broke"));
+    const shrines = samples.flatMap(sample => sample.shrineHp === undefined ? [] : [sample.shrineHp]);
+    return {
+        atLeast: counts.map(count => count / samples.length) as StarStats["atLeast"],
+        atLeastLow: intervals.map(interval => interval.low) as StarStats["atLeastLow"],
+        atLeastHigh: intervals.map(interval => interval.high) as StarStats["atLeastHigh"],
+        byStar: Object.fromEntries(HOLD_OUT_STARS.map(star => [star, samples.filter(sample => sample.stars?.includes(star)).length / samples.length])) as Record<HoldOutStar, number>,
+        broken: broke.length,
+        brokeMean: broke.length > 0 ? mean(broke.map(sample => sample.brokeRound ?? sample.endedRound)) : undefined,
+        shrineHpMean: shrines.length > 0 ? mean(shrines) : undefined,
+    };
 }
 
 /** One scenario's samples, added up. */
@@ -448,6 +534,7 @@ export function summarise(samples: readonly BattleSample[]): ScenarioStats {
         exchange: teamDowned === 0 ? Infinity : enemyDowned / teamDowned,
         endings: [...endings].map(([detail, count]) => ({ detail, count })).sort((a, b) => b.count - a.count),
         msMean: mean(samples.map(sample => sample.ms)),
+        stars: starStatsOf(samples),
     };
 }
 
@@ -461,6 +548,7 @@ export function summariseAll(samples: readonly BattleSample[]): ScenarioStats[] 
 // ─── The report ─────────────────────────────────────────────────────────────
 
 const pct = (value: number) => `${Math.round(value * 100)}%`;
+const interval = (rate: number, low: number, high: number) => `${pct(rate)} (${pct(low)}–${pct(high)})`;
 const one = (value: number | undefined) => value === undefined ? "—" : Number.isFinite(value) ? value.toFixed(1) : "∞";
 
 /** The report as Markdown: an overview table, then each scenario round by round. Reads as plain text in a terminal too. */
@@ -477,6 +565,20 @@ export function formatReport(stats: readonly ScenarioStats[], heading = "Realm A
         "|---|---:|---|---|---:|---|---|---:|",
         ...stats.map(s => `| ${s.scenario} | ${s.battles} | ${pct(s.winRate)} (${pct(s.winLow)}–${pct(s.winHigh)}) | ${one(s.endedMean)} of ${s.rounds} · ${s.endedP10} / ${s.endedMedian} / ${s.endedP90} | ${s.overrunMean === undefined ? "—" : `round ${one(s.overrunMean)}`} | ${one(s.teamFielded)} / ${one(s.teamDowned)} | ${one(s.enemyFielded)} / ${one(s.enemyDowned)} | ${one(s.exchange)} |`),
     ];
+    const starred = stats.filter(s => s.stars);
+    if (starred.length > 0) {
+        const [held, broke, unscathed] = HOLD_OUT_STARS.map(star => HOLD_OUT_STAR_INFO[star].name);
+        lines.push(
+            "",
+            "### Stars (Normal targets §7: ★ 70–85%, ★★ 35–55%, ★★★ 10–25%)",
+            "",
+            "A win is the first star, so the ★ column is the win rate. The targets are for Normal; Easy and Hard each move them by about 15 points. The three star columns are the battles with at least that many stars; the next three are how often each star was earned.",
+            "",
+            `| Scenario | ★ | ★★ | ★★★ | ${held} | ${broke} | ${unscathed} | Brood broken (mean round) | Shrine HP at end |`,
+            "|---|---|---|---|---:|---:|---:|---|---:|",
+            ...starred.map(({ scenario, stars: t }) => `| ${scenario} | ${[0, 1, 2].map(k => interval(t!.atLeast[k], t!.atLeastLow[k], t!.atLeastHigh[k])).join(" | ")} | ${HOLD_OUT_STARS.map(star => pct(t!.byStar[star])).join(" | ")} | ${t!.broken === 0 ? "never" : `${t!.broken} (round ${one(t!.brokeMean)})`} | ${one(t!.shrineHpMean)} |`),
+        );
+    }
     for (const s of stats) {
         const rounds = Array.from({ length: s.rounds }, (_, r) => r);
         lines.push(
