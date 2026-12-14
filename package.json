@@ -29,7 +29,7 @@
     "performance:budget": "node scripts/check-performance-budget.mjs"
   },
   "dependencies": {
-    "@capacitor/android": "^8.6.2",
+    "@capacitor/android": "^9.1.1",
     "@capacitor/app": "^8.1.2",
     "@capacitor/core": "^8.6.2",
     "@capacitor/local-notifications": "^8.3.1",
