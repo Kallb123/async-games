@@ -8,9 +8,9 @@ channels the issue names as the **core** set — **email, Telegram and Discord**
 a sketch to decide whether it is worth exploring further.
 
 **Status: planning, with the direction agreed.** Nothing here is built. §10
-records the decisions taken on 2026-12-15 (the rest of the document has been
-brought into line with them), and §11 lists the smaller questions to settle
-before each phase starts, each with a recommended answer.
+records the decisions taken on 2026-12-15 and §11 the smaller questions
+answered on 2026-12-16; the rest of the document has been brought into line
+with both.
 
 The framing: push is how an async game reaches a player at all
 ([`ARCHITECTURE.md`](../ARCHITECTURE.md) §8), and it fails in ways the player
@@ -203,6 +203,7 @@ Defaults the first time a transport is turned on:
 |---|---|---|---|---|---|
 | Your turn | ✓ | — | ✓ | ✓ | ✓ |
 | Turn reminder (§4.3, new) | — | — | — | — | — |
+| Unfinished turn (§4.3, new) | — | — | — | — | — |
 | Turn expiring | ✓ | — | ✓ | ✓ | — |
 | Nudges | ✓ | — | ✓ | ✓ | — |
 | Reactions | ✓ | — | — | — | — |
@@ -382,22 +383,24 @@ rather than discovered by scanning every game:
 {
     userId: string,
     gameId: string,
-    kind: 'turnReminder',     // a NotificationChannel
-    reason: 'waiting' | 'unfinished',   // 'unfinished' is §4.3's stretch below
+    kind: 'turnReminder' | 'turnUnfinished',   // a NotificationChannel; the second is the stretch below
     turnStamp: string,        // the game's lastTurnTimestamp when this was scheduled
     dueAt: Date,
+    sentAt?: Date,            // set instead of deleting where a kind may only send once a turn
     expireAt: Date,           // TTL index: a row nobody claimed disappears by itself
 }
-// indexes: { dueAt: 1 }, { userId: 1, gameId: 1 } unique, TTL on expireAt
+// indexes: { dueAt: 1 }, { userId: 1, gameId: 1, kind: 1 } unique, TTL on expireAt
 ```
 
 - **Scheduling:** where the "your move" push is built (`announceTurnEnd`,
   `startGame`, the timer cron's handover), for a next player with
   `turnReminder` on in any transport, upsert their row with
-  `dueAt = now + delay`. One row per player per game; a new turn replaces it.
+  `dueAt = now + delay`. One row per player, game and kind; a new turn
+  replaces it.
 - **Sending:** a second pass in `/api/cron/turntimer` (already hit every ~15
-  minutes) claims due rows with `findOneAndDelete`, so two overlapping sweeps
-  can't both send. It reloads the game and sends only if it is still that
+  minutes) claims due, unsent rows atomically (`findOneAndDelete`, or
+  `findOneAndUpdate` setting `sentAt` for the kinds that keep their row), so
+  two overlapping sweeps can't both send. It reloads the game and sends only if it is still that
   player's turn **and** `lastTurnTimestamp` still equals `turnStamp` — so a
   turn taken in the meantime, an expired timer or a finished game all
   quietly cancel it. Capped per sweep like the timer pass.
@@ -414,7 +417,12 @@ the app went into their pocket with End turn never pressed. From the server's
 side that turn looks exactly like one nobody has seen, but it's a better moment
 to nudge: they were mid-thought.
 
-The same queue handles it, with `reason: 'unfinished'` and a shorter delay:
+It is **its own kind**, `turnUnfinished` ("Unfinished turns: when you open a
+turn and leave without finishing it"), separate from the time-based
+`turnReminder` (§11, question 19): one is about a turn nobody has looked at,
+the other about one the player walked away from, and a player can want either
+without the other. It uses the same queue, with its own row and a shorter
+delay:
 
 1. **The board says when it is looked at and when it is left.** A
    `useTurnPresence` hook on the board (mounted by `GameShell`, only while it
@@ -424,12 +432,15 @@ The same queue handles it, with `reason: 'unfinished'` and a shorter delay:
    `navigator.sendBeacon` so it survives the tab closing. The Android shell
    adds Capacitor's `pause` / `resume` events, which fire more reliably than
    the browser's in a WebView.
-2. **`left` schedules** the follow-up: the player's row becomes
-   `reason: 'unfinished'`, `dueAt = now + 30 min`, if it is still their turn.
-   **`open` stands it down** again: the row goes back to `reason: 'waiting'`
-   with `dueAt = now + delay`, since they are looking at it right now. So a
-   `left` that never arrives (the phone died mid-turn) still ends in the
-   ordinary reminder, just later.
+2. **`left` schedules** the follow-up: a `turnUnfinished` row with
+   `dueAt = now + 30 min`, if it is still their turn and the kind is on in any
+   transport. **`open` stands it down** again by deleting that row, since they
+   are looking at the turn right now. A `left` that never arrives (the phone
+   died mid-turn) means no follow-up — the time-based reminder, if the player
+   has it on, still covers that turn on its own clock.
+   The two rows never touch each other: `open` doesn't reset the
+   `turnReminder` clock, so a player with both on gets each at most once a
+   turn.
 3. **The copy says what happened.** If the player has commands in this turn
    (`commandHistory` entries with their `senderId` since `turnStamp`) it is
    "You started your move in Dice Cities — End turn is still waiting"; if not,
@@ -439,11 +450,11 @@ The same queue handles it, with `reason: 'unfinished'` and a shorter delay:
    `?via=notification`, which the first `open` beacon passes on. Decision for
    §11: follow up every abandoned turn, or only those opened from a
    notification.
-5. **Not a nag.** At most one `unfinished` follow-up per turn (sending it
-   leaves the row behind as a `waiting` one flagged `followedUp`, rather than
-   deleting it, so the next `left` that turn schedules nothing), and none if the
-   player has turned `turnReminder` off. A game whose turn ends by itself on
-   the player's only action can only ever hit the "had a look" branch.
+5. **Not a nag.** At most one follow-up per turn: sending it sets the row's
+   `sentAt` rather than deleting it, so the next `left` that turn finds it
+   and schedules nothing. Off by default on every transport, like every new
+   kind. A game whose turn ends by itself on the player's only action can only
+   ever hit the "had a look" branch.
 
 The route is the gremlin's and the locksmith's: membership check, rate limit,
 a body of one enum, and an idempotent upsert — a phone flicking between apps
@@ -760,13 +771,34 @@ stay on the list for later.
 
 **In-app inbox** (phase 4, right after Discord). A 🔔 in `AppRail` — both of
 its shapes — with an unread count, opening a `/notifications` list built from
-`ListSection`. It is a transport like the others, always on and silent:
-`notifyUsers` writes one `NotificationInboxData` row per recipient
-(`userId`, `kind`, `title`, `body`, `link`, `gameId`, `createdAt`, `readAt`;
-TTL after 30 days; index `{ userId: 1, createdAt: -1 }`). Opening a game marks
-its rows read, so the badge counts what a player hasn't dealt with, not what
-they haven't scrolled past. It is the source the RSS feed and any future email
-digest read from.
+`ListSection`. It is a transport like the others, always on and silent, and it
+**records everything** (§11, question 16): `notifyUsers` writes one
+`NotificationInboxData` row per recipient for every notification of every
+kind, whatever the player's toggles say — including kinds they've turned off
+everywhere, and the reminders. (`userId`, `kind`, `title`, `body`, `link`,
+`gameId`, `createdAt`, `readAt`; TTL after 30 days; index
+`{ userId: 1, createdAt: -1 }`.) Opening a game marks its rows read. It is the
+source the RSS feed and any future email digest read from.
+
+Recording everything makes the list long, so the **filters** are the main UI,
+not an afterthought:
+
+- **Filter by** kind (grouped as Turns — your turn, expiring, both reminders,
+  nudges; Chat and reactions; Results and achievements; Invites and friends),
+  by game, and unread only. The row of `ag-chip`s at the top of the list, the
+  same chips `GameLibrary` filters games with — extracted into a shared
+  `FilterChips` if that markup isn't one already, rather than copied.
+- **Saved filters.** "Save this view" names the current combination
+  ("My turns", "Friday group"), and saved views appear as the first chips.
+  One view can be marked the default, which the 🔔 opens to and **whose
+  unread count the badge shows** — so a player who files chat away doesn't
+  carry a permanent red dot for it.
+- **Stored** with the preferences, as `inboxViews` on
+  `NotificationPreferences` (`{ id, name, kinds, gameId?, unreadOnly,
+  isDefault }[]`, capped at ten so it fits in Clerk's metadata), and the
+  filter itself is applied server-side by `GET /api/notifications`, so the
+  page fetches only what it shows.
+- The built-in "Everything" view is always there and can't be deleted.
 
 **ntfy.** The player turns it on and gets a generated topic
 (`ag-` + 20 random characters, never one they choose), shown as a subscribe
@@ -853,7 +885,7 @@ anyone holding the URL, which §11 asks about.
 | 2 | **Telegram**, plus the overlap warning (§3.5) | S–M | The first mirror transport, so the first time duplicates can happen |
 | 3 | **Discord**: the DM-rule spike, then game channels (lobby + in-game), then DMs (§6.3) | M | The first shared destination; exercises §3.6 for real |
 | 4 | **In-app inbox** (§7.7) | M | Unblocks RSS and any digest |
-| 5 | *Stretch:* following up an unfinished turn (§4.3) | M | Needs only phase 1's queue, so it can move earlier if wanted |
+| 5 | *Stretch:* the `turnUnfinished` kind — following up an unfinished turn (§4.3) | M | Needs only phase 1's queue, so it can move earlier if wanted |
 | 6 | **ntfy**, **Pushover**, **Matrix** — one small branch each | S each | Each is one `Transport` and one Settings row by then |
 | 7 | **Calendar feed** | S | Deadlines from timed games only |
 | 8 | **RSS/Atom** | S | Reads the inbox |
@@ -889,8 +921,11 @@ Each phase is its own branch and PR, reviewed by `locksmith` and `gremlin`
 ## 11. Questions to settle before building
 
 Smaller than §10, but each one changes code, so it's cheaper to answer now than
-mid-branch. Every one has a recommendation; agreeing with it is a fine answer.
-Grouped by the phase that needs the answer first.
+mid-branch. Grouped by the phase that needs the answer first.
+
+**Answered 2026-12-16:** every recommendation below was agreed, except 16 and
+19, which were decided differently — their answers are marked
+**Decided** and the plan above follows them.
 
 ### Phase 0 — foundation
 
@@ -963,10 +998,11 @@ Grouped by the phase that needs the answer first.
 
 ### Phase 4 — inbox
 
-16. **What does the inbox record?** *Recommended:* every kind, whatever the
-    player's transport toggles say — it is silent, and it's the answer to
-    "what did I turn off and miss?" — kept 30 days, and read when the game it
-    is about is opened.
+16. **What does the inbox record?** **Decided:** everything — every
+    notification of every kind, whatever the player's toggles say — with the
+    UI able to filter it and save filters as named views, one of which is the
+    default the badge counts (§7.7). Kept 30 days, and read when the game it is
+    about is opened.
 
 ### Phase 5 — the unfinished-turn follow-up
 
@@ -974,9 +1010,10 @@ Grouped by the phase that needs the answer first.
     *Recommended:* every one — how the player arrived only changes the
     wording.
 18. **How long after leaving?** *Recommended:* 30 minutes.
-19. **Its own kind, or part of "Turn reminders"?** *Recommended:* part of it.
-    A second toggle for a second flavour of reminder is one more thing to
-    explain; a player who wants reminders wants both.
+19. **Its own kind, or part of "Turn reminders"?** **Decided:** its own kind,
+    `turnUnfinished`. Following up a turn the player walked away from is a
+    different reminder from the time-based one, so it has its own toggle on
+    every transport and its own row in the queue (§4.3).
 
 ### Phases 6–8 — the optional six
 
@@ -1007,6 +1044,7 @@ Grouped by the phase that needs the answer first.
 - **Discord**: DMs as a player's own transport, and **game channels** — a
   webhook chosen in the lobby and adjustable from the game's ⋮ menu, posting
   public copy only.
-- Then the **in-app inbox**, the **unfinished-turn follow-up** as a stretch,
-  and **ntfy, Pushover, Matrix, a calendar feed and RSS**.
-- §11 holds 22 smaller questions, each with a recommended answer.
+- Then the **in-app inbox** (records everything; filters and saved views),
+  the **unfinished-turn follow-up** as a stretch (its own kind), and **ntfy,
+  Pushover, Matrix, a calendar feed and RSS**.
+- §11's 22 smaller questions are all answered.
