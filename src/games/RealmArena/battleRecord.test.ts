@@ -321,7 +321,7 @@ describe("the record of a Hold Out whose nests produce the enemy (realm-arena-ho
             "Broke the Brood in round 2 of 15",
             "★★★ 3 of 3 stars",
             "★ Held: The Shrine stood to the end, and the team won",
-            "★ Broke the Brood: Every nest fell before the round cap",
+            "★ Struck the Brood: Every warband lost a nest",
             "★ Unscathed: The Shrine ended above half its HP (31/50 HP)",
             "28 of the Brood took the field, and the team downed 21; destroyed 3 of 3 nests",
             "The Rush, from round 1: 23 arrived, 19 downed",
@@ -340,7 +340,7 @@ describe("the record of a Hold Out whose nests produce the enemy (realm-arena-ho
         expect(linesOf({ mastery: [], stars: ["held"] })).toEqual([
             "★☆☆ 1 of 3 stars",
             "★ Held: The Shrine stood to the end, and the team won",
-            "☆ Broke the Brood: Every nest fell before the round cap",
+            "☆ Struck the Brood: Every warband lost a nest",
             "☆ Unscathed: The Shrine ended above half its HP",
         ]);
         expect(linesOf({ mastery: [] })).toBeUndefined();

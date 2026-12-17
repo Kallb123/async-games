@@ -3,7 +3,7 @@ import { isStanding, movementOf, shrineOf, viewOf, warbandNests, weaponReaches, 
 import { battleOf, makeGame, musterAll } from "../../src/games/RealmArena/testFixtures";
 import { distance } from "../../src/utils/games/battlefield/terrain";
 import { scenarioKey, seedRolls, settingsOf, simulateBattle, type BalanceScenario } from "./realmArenaBalance";
-import { guardedView, raids, raidersOf, raidTurn } from "./realmArenaRaid";
+import { guardedView, raids, raidersOf, raidTargets, raidTurn } from "./realmArenaRaid";
 
 // The harness team's raid policy (hold-out.md §7): who raids, how a raider
 // walks and strikes, and the view that turns the rest into the Shrine's guard.
@@ -32,8 +32,10 @@ describe("the raid policy", () => {
         expect(raids({ ...SOLO, mission: "holdTheCentre" })).toBe(false);
     });
 
-    it("names only a raid that is off", () => {
+    it("names only a raid that is off or sends another number", () => {
         expect(scenarioKey({ ...SOLO, raid: "off" })).toBe(`${scenarioKey(SOLO)}, no raid`);
+        expect(scenarioKey({ ...SOLO, raid: 1 })).toBe(`${scenarioKey(SOLO)}, 1 raider each`);
+        expect(scenarioKey({ ...SOLO, raid: 0 })).toBe(`${scenarioKey(SOLO)}, 0 raiders each`);
         expect(scenarioKey(SOLO)).not.toContain("raid");
     });
 
@@ -51,6 +53,22 @@ describe("the raid policy", () => {
         const fallen = battle.fighters.map(fighter => fighter.id === raiders[0].id ? { ...fighter, hp: 0 } : fighter);
         const next = raidersOf({ ...battle, fighters: fallen }, "p1");
         expect(next.map(fighter => fighter.id)).toEqual(raiders.map(fighter => fighter.id));
+        // Another number of raiders is the fastest that many, the same order.
+        expect(raidersOf(battle, "p1", 1)).toEqual(raiders.slice(0, 1));
+        expect(raidersOf(battle, "p1", 0)).toEqual([]);
+    });
+
+    it("goes only for warbands that haven't lost a nest yet, and comes home once every one has", async () => {
+        const battle = battleOf(await soloGame());
+        const nests = warbandNests(battle.fighters, battle);
+        expect(raidTargets(battle)).toEqual(nests);
+        const owners = [...new Set(nests.map(nest => nest.owner))];
+        const firstOf = (owner: string) => nests.find(nest => nest.owner === owner)!;
+        const down = (fighters: readonly Fighter[], fallen: Fighter[]) => fighters.map(fighter => fallen.includes(fighter) ? { ...fighter, hp: 0 } : fighter);
+        const struck = { ...battle, fighters: down(battle.fighters, [firstOf(owners[0])]) };
+        expect(raidTargets(struck).some(nest => nest.owner === owners[0])).toBe(false);
+        const everyOne = { ...battle, fighters: down(battle.fighters, owners.map(firstOf)) };
+        expect(raidTargets(everyOne)).toEqual([]);
     });
 
     it("walks a raider towards the nearest nest", async () => {

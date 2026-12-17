@@ -21,10 +21,10 @@ import { CURRENT_RULESET_VERSION, overrideRulesetForExperiment, rulesetFor, type
 import type { RealmArenaRuleValues } from "../../src/games/RealmArena/ruleValues";
 import { battleRoundsOf, owesRally } from "../../src/games/RealmArena/RealmArenaLogic";
 import { defaultRally, rallyOptionsOf, rallyTotal, reinforcedHp, type RallyAction } from "../../src/games/RealmArena/rally";
-import { ACTION_POINTS, HOLD_OUT_STAR_INFO, HOLD_OUT_STARS, isStanding, isWarband, SHRINE_OWNER, shrineOf, viewOf, waveArrives, type BattleState, type Fighter, type HoldOutStar } from "../../src/games/RealmArena/rules";
+import { ACTION_POINTS, HOLD_OUT_STAR_INFO, HOLD_OUT_STARS, isStanding, isWarband, SHRINE_OWNER, shrineOf, viewOf, warbandNests, waveArrives, type BattleState, type Fighter, type HoldOutStar } from "../../src/games/RealmArena/rules";
 import { actBy, battleOf, endTurnBy, makeGame, musterAll, play, seededRandomValues } from "../../src/games/RealmArena/testFixtures";
 import { percentile as sortedPercentile } from "../../src/utils/performance";
-import { guardedView, raids, raidTurn } from "./realmArenaRaid";
+import { DEFAULT_RAIDERS, guardedView, raids, raidTurn } from "./realmArenaRaid";
 
 export type Mission = "holdOut" | "holdTheCentre";
 /** Hold Out's own battlefields by name, or the gate fort for the team's size (§30.9). */
@@ -63,10 +63,12 @@ export interface BalanceScenario {
      * Whether the team raids the nests (`--raid`, `realmArenaRaid.ts`): each
      * player's two fastest characters walk to the nearest standing nest and
      * break it, the rest guarding the Shrine. Absent is on, and leaves the
-     * scenario's name as it was; `"off"` is named in it. It changes nothing
-     * under rules whose nests don't produce the enemy.
+     * scenario's name as it was; `"off"` is named in it, and so is a number,
+     * which sends that many of each player's characters instead of two (none
+     * leaves only the guards by the Shrine). It changes nothing under rules
+     * whose nests don't produce the enemy.
      */
-    raid?: "off";
+    raid?: "off" | number;
     /**
      * Numbers overriding the catalogue's own (`--set`), by path, in path order:
      * `RULES.<KEY>`, `CHARACTERS.<id>.<hp|threat|points>` or
@@ -256,7 +258,7 @@ export interface BattleSample {
      * where the mission has none. Optional so samples fought before stars still merge.
      */
     stars?: HoldOutStar[];
-    /** The round the Brood broke in, when the stars say it did (the round the battle ended in). */
+    /** The round the whole Brood broke in, every nest down (the round the battle ended in); absent when it didn't. */
     brokeRound?: number;
     /** The Shrine's HP at the end, never below 0; absent where there's no Shrine. */
     shrineHp?: number;
@@ -276,7 +278,7 @@ export function scenarioKey(s: BalanceScenario): string {
         s.rules !== undefined ? `rules v${s.rules}` : undefined,
         s.rally === "always" ? "rally always" : undefined,
         s.temperaments === "off" ? "temperaments off" : undefined,
-        s.raid === "off" ? "no raid" : undefined,
+        s.raid === "off" ? "no raid" : typeof s.raid === "number" ? `${s.raid} raider${s.raid === 1 ? "" : "s"} each` : undefined,
         s.set && Object.keys(s.set).length > 0 ? `set ${Object.entries(s.set).map(([path, value]) => `${path}=${value}`).join(" ")}` : undefined,
     ].filter(Boolean);
     return `${team} vs ${factionName(s.enemy, s.rules)} · ${mission}${extras.length ? ` · ${extras.join(", ")}` : ""}`;
@@ -350,7 +352,7 @@ export async function simulateBattle(scenario: BalanceScenario, seed: number, te
             if (!(await play(game, actBy(player, choice))).outcome.validMove) throw new Error(`${scenarioKey(scenario)}, seed ${seed}: ${player}'s rally choice was refused`);
         }
         // Then the raiders go for the nests, and the planner plays whoever is left as the Shrine's guard.
-        if (raiding) await raidTurn(game, player);
+        if (raiding) await raidTurn(game, player, typeof scenario.raid === "number" ? scenario.raid : DEFAULT_RAIDERS);
         const cap = ACTION_POINTS * battleOf(game).fighters.filter(fighter => fighter.owner === player && isStanding(fighter)).length;
         for (let step = 0; step < cap && !game.complete; step++) {
             const view = viewOf(battleOf(game), player);
@@ -379,6 +381,7 @@ export async function simulateBattle(scenario: BalanceScenario, seed: number, te
     // The engine sets the stars on a win alone; a battle with a Shrine is one that is scored in stars, so a loss there earns none.
     const stars = game.specificGameState.stars ?? (shrine ? [] : undefined);
     const endedRound = Math.min(game.specificGameState.roundsPlayed + 1, rounds);
+    const nests = warbandNests(battleOf(game).fighters, battleOf(game));
     return {
         scenario: scenarioKey(scenario) + (team ? ` · team plays ${team.label}` : ""),
         ...(team ? { teamPlanner: team.label } : {}),
@@ -393,7 +396,7 @@ export async function simulateBattle(scenario: BalanceScenario, seed: number, te
         teamDowned: teamFighters.filter(fighter => !isStanding(fighter)).length,
         enemyDowned: enemy.filter(fighter => !isStanding(fighter)).length,
         waves,
-        ...(stars ? { stars: [...stars], ...(stars.includes("broke") ? { brokeRound: endedRound } : {}) } : {}),
+        ...(stars ? { stars: [...stars], ...(game.endReason === "teamwin" && nests.length > 0 && !nests.some(isStanding) ? { brokeRound: endedRound } : {}) } : {}),
         ...(shrine ? { shrineHp: Math.max(0, shrine.hp) } : {}),
         ms: Math.round(performance.now() - started),
     };
@@ -477,7 +480,7 @@ function starStatsOf(samples: readonly BattleSample[]): StarStats | undefined {
     const earned = (sample: BattleSample) => sample.stars?.length ?? 0;
     const counts = [1, 2, 3].map(least => samples.filter(sample => earned(sample) >= least).length);
     const intervals = counts.map(count => wilson(count, samples.length));
-    const broke = samples.filter(sample => sample.stars?.includes("broke"));
+    const broke = samples.filter(sample => sample.brokeRound !== undefined);
     const shrines = samples.flatMap(sample => sample.shrineHp === undefined ? [] : [sample.shrineHp]);
     return {
         atLeast: counts.map(count => count / samples.length) as StarStats["atLeast"],
@@ -485,7 +488,7 @@ function starStatsOf(samples: readonly BattleSample[]): StarStats | undefined {
         atLeastHigh: intervals.map(interval => interval.high) as StarStats["atLeastHigh"],
         byStar: Object.fromEntries(HOLD_OUT_STARS.map(star => [star, samples.filter(sample => sample.stars?.includes(star)).length / samples.length])) as Record<HoldOutStar, number>,
         broken: broke.length,
-        brokeMean: broke.length > 0 ? mean(broke.map(sample => sample.brokeRound ?? sample.endedRound)) : undefined,
+        brokeMean: broke.length > 0 ? mean(broke.map(sample => sample.brokeRound!)) : undefined,
         shrineHpMean: shrines.length > 0 ? mean(shrines) : undefined,
     };
 }

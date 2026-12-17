@@ -38,9 +38,13 @@ function isSolo(view: IRealmArenaSpecificGameStateResponse): boolean {
     return new Set(view.fighters.filter(fighter => !isWarband(fighter.owner)).map(fighter => fighter.owner)).size === 1;
 }
 
-/** Whether the team broke the Brood: every nest fell before the round cap (realm-arena-hold-out.md §6). */
+/**
+ * Whether the team broke the whole Brood: every nest fell, which ends the
+ * battle (realm-arena-hold-out.md §5.4). More than the Struck the Brood star,
+ * which a nest down in every warband earns (§6); read off the public nest count.
+ */
 function brokeTheBrood(view: IRealmArenaSpecificGameStateResponse): boolean {
-    return view.stars?.includes("broke") === true;
+    return view.nestsLeft === 0;
 }
 
 /** Whether the team earned every star a battle of Hold Out offers. */

@@ -2413,6 +2413,24 @@ export function spawnThreatOf(round: number, context: DifficultyContext): number
     return SPAWN_THREAT + Math.floor((round - 1) / SPAWN_STEP_ROUNDS) + holdOutDifficultyOf(context).spawnThreat;
 }
 
+/**
+ * The threat one nest adds in `round` (§5.1): `spawnThreatOf` the round, or
+ * the `DAMAGED_NEST_SPAWN` share of it once the nest is at or below half its
+ * HP. Threat is banked, so a fraction adds up over the rounds.
+ */
+export function nestSpawnOf(nest: Fighter, round: number, context: DifficultyContext): number {
+    const whole = spawnThreatOf(round, context);
+    const { DAMAGED_NEST_SPAWN } = ruleValuesOf(context);
+    return DAMAGED_NEST_SPAWN !== undefined && nest.hp * 2 <= maxHpOf(nest, context) ? whole * DAMAGED_NEST_SPAWN : whole;
+}
+
+/** Whether every warband that had nests has lost at least one of them: what earns Struck the Brood (§6). */
+export function everyWarbandLostANest(fighters: readonly Fighter[], context?: RulesContext): boolean {
+    const nests = warbandNests(fighters, context);
+    const owners = new Set(nests.map(nest => nest.owner));
+    return owners.size > 0 && [...owners].every(owner => nests.some(nest => nest.owner === owner && !isStanding(nest)));
+}
+
 /** The stars a win of Hold Out against nests that produce the enemy can earn (realm-arena-hold-out.md §6), in the order they're shown. */
 export const HOLD_OUT_STARS = ["held", "broke", "unscathed"] as const;
 export type HoldOutStar = (typeof HOLD_OUT_STARS)[number];
@@ -2420,7 +2438,7 @@ export type HoldOutStar = (typeof HOLD_OUT_STARS)[number];
 /** Each star's name, and what earns it, as the board, the log and the result tell it. */
 export const HOLD_OUT_STAR_INFO: Readonly<Record<HoldOutStar, { name: string; reason: string }>> = {
     held: { name: "Held", reason: "The Shrine stood to the end, and the team won" },
-    broke: { name: "Broke the Brood", reason: "Every nest fell before the round cap" },
+    broke: { name: "Struck the Brood", reason: "Every warband lost a nest" },
     unscathed: { name: "Unscathed", reason: "The Shrine ended above half its HP" },
 };
 
@@ -2432,15 +2450,15 @@ export const starMark = (stars: readonly HoldOutStar[], star: HoldOutStar): stri
 
 /**
  * The stars a won Hold Out earns (§6), read off the battlefield as it ended:
- * Held, for the win itself; Broke the Brood, for every nest down — which ends
- * the battle the moment it happens, so only ever before the cap; and
- * Unscathed, for the Shrine above half its HP. Only asked of a win.
+ * Held, for the win itself; Struck the Brood, for a nest down in every
+ * warband (`everyWarbandLostANest`) — every nest down, which ends the battle
+ * early, earns it too; and Unscathed, for the Shrine above half its HP. Only
+ * asked of a win.
  */
 export function holdOutStars(fighters: readonly Fighter[], context?: RulesContext): HoldOutStar[] {
-    const nests = warbandNests(fighters, context);
     const shrine = shrineOf({ fighters: [...fighters] });
     return HOLD_OUT_STARS.filter(star => star === "held"
-        || (star === "broke" && nests.length > 0 && !nests.some(isStanding))
+        || (star === "broke" && everyWarbandLostANest(fighters, context))
         || (star === "unscathed" && shrine !== undefined && shrine.hp * 2 > maxHpOf(shrine, context)));
 }
 

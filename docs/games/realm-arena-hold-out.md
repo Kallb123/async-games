@@ -402,6 +402,9 @@ the nests' squares and the next-wave line while the enemy was unseen.
   early is how the team keeps the Queen from ever arriving. The count is data
   on the faction's schedule (`eliteSchedule`: `perWarbands`, or a number per battle), so it is
   tuned like any other value.
+- **A damaged nest produces less** (PR 5, `DAMAGED_NEST_SPAWN`, 0.5): at or
+  below half its HP a nest adds that share of its spawn, so a raid that gets
+  partway still pays. Threat is banked, so fractions add up.
 - **Destroyed for good.** No nest regrows. Every nest down permanently slows
   the enemy, so the momentum runs in the team's favour.
 - **Two nests a warband**, *Proposed* 15 HP each. **Their squares are the
@@ -592,7 +595,9 @@ nests' are today.
   as now. A win also carries **stars**, one to three, stored on the result's
   Hold Out record:
   - ★ **Held:** the team won. The Shrine stood to the end.
-  - ★ **Broke the Brood:** every nest fell before the round cap.
+  - ★ **Struck the Brood** (was *Broke the Brood*, PR 5): every warband lost
+    at least one nest. Breaking the whole Brood, every nest down, still wins on
+    the spot and earns it too.
   - ★ **Unscathed:** the Shrine ended above half its HP.
 - **Difficulty becomes stars.** Easy, Normal and Hard move `SPAWN_THREAT`, nest
   HP and the Shrine's HP by small steps. The win itself can stay generous on every
@@ -603,7 +608,8 @@ nests' are today.
   - New: *Three Stars* (any Hold Out) and *Three Stars on Hard*.
   - *Broken Tide* (which needs waves) and *Scorched Earth* (which needs nests
     to regrow) take new criteria in place: breaking the Brood by round 10, and
-    breaking it with nobody of the team down. Their ids stay. Nobody has earned
+    breaking it with nobody of the team down. Both mean the whole Brood, every
+    nest down (`nestsLeft` 0), not the Struck the Brood star. Their ids stay. Nobody has earned
     either, so nothing needs to depend on the rules version. A version-12 battle
     still in progress at the change simply can't earn them. *Broken Tide* is
     older (`realm-arena.md` §30.4), so confirm in the database that nobody has
@@ -617,9 +623,9 @@ nests' are today.
 - **Stars** are `HOLD_OUT_STARS` (`rules.ts`): `held`, `broke` and
   `unscathed`, each named and explained by `HOLD_OUT_STAR_INFO`, which the
   board, the log, the result and the guide all read. `holdOutStars` reads them
-  off the battlefield as a win ends: Held for the win; Broke the Brood for
-  every nest down, which ends the battle the moment it happens, so only ever
-  before the cap; Unscathed for the Shrine above half its HP (exactly half
+  off the battlefield as a win ends: Held for the win; Struck the Brood for a
+  nest down in every warband (`everyWarbandLostANest`; it was Broke the Brood,
+  every nest down, until PR 5); Unscathed for the Shrine above half its HP (exactly half
   isn't). `awardStars` keeps them on the state (`stars`) as a won Hold Out
   ends, after the Brood breaks, and logs "The team earns 2 of 3 stars: …". A
   loss has none, and a version-12 battle never does.
@@ -852,6 +858,22 @@ landed". It now names the rally the team earned wherever there is a Shrine
   against the round a good team breaks the Brood in. Record the runs in
   [`realm-arena-balance.md`](./realm-arena-balance.md), in a version 13 section
   of their own.
+  *First pass, measured; nothing tuned yet* (`realm-arena-balance.md`, "Rules
+  version 13"). As registered the harness team wins 0%, 22% and 0% (Solo, two
+  and three players), and the slope check fails: one step of `SPAWN_THREAT`
+  moves two players by 22–44 points, and nest HP is a cliff (Solo 0% at 10 HP,
+  59% at 8, at spawn 2). Under the raid every win breaks the Brood, so ★ = ★★
+  = ★★★; with the raid off the team holds (53%, 97%, 91% at spawn 2) but never
+  breaks it; one raider a player costs two players 59 of those points. No
+  setting reaches §7's star mix with this team. `--raid <n>` now sends that many
+  raiders a player (`0` keeps the guards by the Shrine with nobody raiding).
+  *Rule changes, on review:* a damaged nest produces half (`DAMAGED_NEST_SPAWN`),
+  and the second star is now a nest down in every warband (Struck the Brood),
+  so it no longer ends the battle. The harness's raiders come home once every
+  warband has lost a nest. With them, wins come from holding to the cap. Spawn 1
+  with no rise wins 81–88%, 100% and 84% (Solo, two, three players), and
+  fractional spawn in steps of 0.25 passes the slope check for two players. The
+  stars still bunch (most wins earn all three), and three players lag.
 - **The database check** (§6.1). Before *Broken Tide* and *Scorched Earth*
   change, look for `AchievementUnlock` rows for `realmarena.broken-tide` and
   `realmarena.scorched-earth`. If anyone holds either, that achievement needs a

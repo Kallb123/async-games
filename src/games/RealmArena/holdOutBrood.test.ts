@@ -6,7 +6,7 @@ import type { CharacterId } from "./characters";
 import { battlefieldById } from "./maps";
 import { gameStateToModel, type RealmArenaSettings } from "./RealmArenaModels";
 import { nextRallyOf, nextWaveOf, RealmArenaAct, waveOf } from "./RealmArenaLogic";
-import { act, ACTION_POINTS, afflicted, areaAround, check, fixedRolls, holdOutStars, hordeSpawn, isCombatant, isMinion, isStanding, isStructure, isWarband, knockoutPoints, newFighter, shrineOf, spawnThemeOf, spawnThreatOf, viewOf, warbandOwner, type Action, type BattleState, type Fighter } from "./rules";
+import { act, ACTION_POINTS, afflicted, areaAround, check, fixedRolls, holdOutStars, hordeSpawn, isCombatant, isMinion, isStanding, isStructure, isWarband, knockoutPoints, nestSpawnOf, newFighter, shrineOf, spawnThemeOf, spawnThreatOf, viewOf, warbandOwner, type Action, type BattleState, type Fighter } from "./rules";
 import { rallyOptionsOf, rallyReason } from "./rally";
 import { ruleValuesOf, rulesetFor } from "./rulesets";
 import { swarmAction, swarmMemo } from "./swarm";
@@ -623,7 +623,7 @@ describe("stars (§6)", () => {
     it("gives all three for breaking the Brood with the Shrine above half its HP, told in the log", async () => {
         const game = await breakIn(7);
         expect(game.specificGameState.stars).toEqual(["held", "broke", "unscathed"]);
-        expect(text(game).join("\n")).toMatch(/The team earns 3 of 3 stars: Held, Broke the Brood, Unscathed/);
+        expect(text(game).join("\n")).toMatch(/The team earns 3 of 3 stars: Held, Struck the Brood, Unscathed/);
     });
 
     it("gives Held alone for holding to the cap with the Shrine at half its HP", async () => {
@@ -653,14 +653,35 @@ describe("stars (§6)", () => {
         for (const viewer of [...TEAM, null]) expect(gameStateToModel(game.specificGameState, viewer, null, true).stars).toEqual(["held", "broke", "unscathed"]);
     });
 
-    it("reads Broke the Brood only off every nest down, and Unscathed only off a Shrine above half", async () => {
+    it("reads Struck the Brood off a nest down in every warband, and Unscathed only off a Shrine above half", async () => {
         const game = await mustered();
         const fighters = fightersOf(game).map(one => ({ ...one }));
         expect(holdOutStars(fighters, V13)).toEqual(["held", "unscathed"]);
-        fighters.forEach(one => { if (one.character === "nest") one.hp = 0; });
+        const owners = [...new Set(fighters.filter(one => one.character === "nest").map(one => one.owner))];
+        expect(owners.length).toBeGreaterThan(1);
+        // One nest down in every warband but the last isn't enough; one in the last too is.
+        const firstNestOf = (owner: string) => fighters.find(one => one.character === "nest" && one.owner === owner)!;
+        owners.slice(0, -1).forEach(owner => { firstNestOf(owner).hp = 0; });
+        expect(holdOutStars(fighters, V13)).toEqual(["held", "unscathed"]);
+        firstNestOf(owners.at(-1)!).hp = 0;
+        expect(holdOutStars(fighters, V13)).toEqual(["held", "broke", "unscathed"]);
         const shrine = fighters.find(one => one.character === "shrine")!;
         shrine.hp = Math.floor(shrine.maxHp! / 2);
         expect(holdOutStars(fighters, V13)).toEqual(["held", "broke"]);
+    });
+});
+
+describe("a damaged nest produces less (§5.1)", () => {
+    it("produces the DAMAGED_NEST_SPAWN share once at or below half its HP", async () => {
+        const game = await mustered();
+        const nest = fightersOf(game).find(one => one.character === "nest")!;
+        const whole = spawnThreatOf(1, V13);
+        expect(nestSpawnOf(nest, 1, V13)).toBe(whole);
+        const max = nest.maxHp ?? 15;
+        expect(nestSpawnOf({ ...nest, hp: Math.floor(max / 2) + 1 }, 1, V13)).toBe(whole);
+        expect(nestSpawnOf({ ...nest, hp: Math.floor(max / 2) }, 1, V13)).toBe(whole / 2);
+        // Version 12's nests never produced, and nothing reads a share there.
+        expect(nestSpawnOf({ ...nest, hp: 1 }, 1, { rulesVersion: 12 })).toBe(0);
     });
 });
 
