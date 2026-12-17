@@ -83,13 +83,16 @@ const config: CapacitorConfig = {
         // icons on it. LIGHT means "light background, dark icons" and holds
         // whatever the device is set to.
         //
-        // Insets are core's too (`insetsHandling` defaults to 'css'): it pads
-        // the WebView clear of the bars and publishes the measurements as
-        // `--safe-area-inset-*` custom properties on <html>. Read those rather
-        // than `env(safe-area-inset-*)`, which only resolves under a
-        // `viewport-fit=cover` this app doesn't set.
+        // Insets are core's too. `insetsHandling: 'css'` pads the WebView clear
+        // of the bars and publishes the measurements as `--safe-area-inset-*`
+        // custom properties on <html>. Read those rather than
+        // `env(safe-area-inset-*)`, which only resolves under a
+        // `viewport-fit=cover` this app doesn't set. It was the default until
+        // Capacitor 9 made it 'native', which pads the same way but publishes
+        // no properties, so it is set here to keep them.
         SystemBars: {
             style: 'LIGHT',
+            insetsHandling: 'css',
         },
         // Draws the notification a push arriving in the foreground gets shown
         // as (`ensureNotificationChannel`/`showForegroundNotification` in
