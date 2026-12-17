@@ -99,6 +99,12 @@ export interface RealmArenaRuleValues {
      * lands. Absent before version 13, where waves do.
      */
     SPAWN_THREAT?: number;
+    /**
+     * The share of its spawn a nest at or below half its HP still produces
+     * (§5.1): raiding a nest pays before it falls. Absent, a
+     * damaged nest produces as much as a whole one.
+     */
+    DAMAGED_NEST_SPAWN?: number;
     /** Every this many rounds `SPAWN_THREAT` rises by 1 and the horde's theme moves on to the next (§5.1). Absent before version 13. */
     SPAWN_STEP_ROUNDS?: number;
     /** The threat each horde warband's starting horde is bought with at the first muster (§5.1). Absent before version 13. */

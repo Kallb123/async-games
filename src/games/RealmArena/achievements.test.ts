@@ -50,7 +50,7 @@ describe("Realm Arena achievements", () => {
         expect(V12.map(one => one.id)).not.toContain("realmarena.three-stars-hard");
         expect(V13.map(one => one.id)).toEqual([...V12.map(one => one.id), "realmarena.three-stars", "realmarena.three-stars-hard"]);
         for (const one of [...V12, ...V13]) expect(one.description, one.id).not.toMatch(/undefined|NaN|threat/i);
-        expect(V13.find(one => one.id === "realmarena.three-stars")!.description).toBe("Earn all three stars in a battle of Hold Out: Held, Broke the Brood and Unscathed.");
+        expect(V13.find(one => one.id === "realmarena.three-stars")!.description).toBe("Earn all three stars in a battle of Hold Out: Held, Struck the Brood and Unscathed.");
     });
 
     it("awards the co-op win only for a win against the computer", () => {
@@ -113,7 +113,7 @@ describe("Realm Arena achievements", () => {
     });
 
     it("awards Broken Tide at version 13 only for a Hold Out won by breaking the Brood by round 10", () => {
-        const broke: Partial<IRealmArenaSpecificGameStateResponse> = { mission: "holdOut", stars: ["held", "broke"] };
+        const broke: Partial<IRealmArenaSpecificGameStateResponse> = { mission: "holdOut", stars: ["held", "broke"], nestsLeft: 0 };
         expect(check("realmarena.broken-tide", view({ ...broke, round: 10 }), "win", V13)).toBe(true);
         expect(check("realmarena.broken-tide", view({ ...broke, round: 4 }), "win", V13)).toBe(true);
         expect(check("realmarena.broken-tide", view({ ...broke, round: 10 }), "loss", V13)).toBe(false);
@@ -121,6 +121,8 @@ describe("Realm Arena achievements", () => {
         expect(check("realmarena.broken-tide", view({ ...broke, round: 11 }), "win", V13)).toBe(false);
         expect(check("realmarena.broken-tide", view({ mission: "holdOut", round: 15, stars: ["held", "unscathed"] }), "win", V13)).toBe(false);
         expect(check("realmarena.broken-tide", view({ mission: "holdOut", round: 5 }), "win", V13)).toBe(false);
+        // The star alone, a nest down in every warband, isn't the whole Brood broken.
+        expect(check("realmarena.broken-tide", view({ ...broke, round: 5, nestsLeft: 2 }), "win", V13)).toBe(false);
         expect(check("realmarena.broken-tide", view({ ...broke, round: 5, mission: undefined }), "win", V13)).toBe(false);
     });
 
@@ -154,7 +156,7 @@ describe("Realm Arena achievements", () => {
 
     it("awards Scorched Earth at version 13 only for a Hold Out won by breaking the Brood with the whole team standing", () => {
         const shrine: Fighter = { ...fighter("shrine"), character: "shrine" };
-        const broke: Partial<IRealmArenaSpecificGameStateResponse> = { mission: "holdOut", stars: ["held", "broke"] };
+        const broke: Partial<IRealmArenaSpecificGameStateResponse> = { mission: "holdOut", stars: ["held", "broke"], nestsLeft: 0 };
         expect(check("realmarena.scorched-earth", view({ ...broke }), "win", V13)).toBe(true);
         // The Shrine is the team's, and stands in any win.
         expect(check("realmarena.scorched-earth", view({ ...broke, fighters: [fighter("a"), fighter("b"), shrine, fighter("ai:0", 0)] }), "win", V13)).toBe(true);
@@ -162,6 +164,7 @@ describe("Realm Arena achievements", () => {
         expect(check("realmarena.scorched-earth", view({ ...broke, fighters: [fighter("a"), fighter("b", 0), fighter("ai:0")] }), "win", V13)).toBe(false);
         // Won at the cap, or with no stars.
         expect(check("realmarena.scorched-earth", view({ mission: "holdOut", stars: ["held"] }), "win", V13)).toBe(false);
+        expect(check("realmarena.scorched-earth", view({ ...broke, nestsLeft: 1 }), "win", V13)).toBe(false);
         expect(check("realmarena.scorched-earth", view({ mission: "holdOut" }), "win", V13)).toBe(false);
         expect(check("realmarena.scorched-earth", view({ ...broke, mission: undefined }), "win", V13)).toBe(false);
     });

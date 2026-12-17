@@ -33,7 +33,7 @@ describe("Hold Out copy", () => {
         const rules = ruleValuesOf(V13);
         expect(text).not.toMatch(/undefined|NaN/);
         expect(text).not.toContain("fresh wave");
-        for (const word of ["Shrine", "nests", "Mend", "Held", "Broke the Brood", "Unscathed", "Easy", "Hard", "Sacked Fort", "Sunken Village", "Hold the Centre"]) expect(text).toContain(word);
+        for (const word of ["Shrine", "nests", "Mend", "Held", "Struck the Brood", "Unscathed", "Easy", "Hard", "Sacked Fort", "Sunken Village", "Hold the Centre"]) expect(text).toContain(word);
         expect(text).toContain(`round ${rules.HOLD_OUT_ROUNDS}`);
         expect(text).toContain(`${rules.ROUND_BONUS} points for each round left`);
         expect(text).toContain(`${rulesetFor(13).CHARACTERS.nest.hp} HP each`);

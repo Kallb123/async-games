@@ -31,7 +31,7 @@ import {
     ENEMY_TURN_SEAT,
     fighterById,
     fogGhost,
-    eliteArrivals, hatchSquares, holdOutDifficultyOf, holdOutStars, HOLD_OUT_STAR_INFO, HOLD_OUT_STARS, hordeSpawn, nestsProduce, SHRINE_OWNER, shrineOf, spawnThemeOf, spawnThreatOf,
+    eliteArrivals, hatchSquares, holdOutDifficultyOf, holdOutStars, HOLD_OUT_STAR_INFO, HOLD_OUT_STARS, hordeSpawn, nestSpawnOf, nestsProduce, SHRINE_OWNER, shrineOf, spawnThemeOf, spawnThreatOf,
     isBattleOver,
     isCombatant,
     isMinion,
@@ -1344,7 +1344,7 @@ function standByNest(gs: IRealmArenaSpecificGameState, owner: string, character:
 
 /**
  * What a horde warband's nests produce as its turn begins (realm-arena-hold-out.md
- * §5.1): each standing nest adds `spawnThreatOf` the round to its banked threat,
+ * §5.1): each standing nest adds `nestSpawnOf` the round to its banked threat (less once it's damaged),
  * spent at once on the round's theme (`hordeSpawn`), within the horde's caps.
  * What it buys stands next to its nests, one nest after another; what finds no
  * room isn't bought. What's left stays banked (`threat`), the server's alone.
@@ -1355,7 +1355,7 @@ function spawn(gs: IRealmArenaSpecificGameState, owner: string): void {
     const round = gs.roundsPlayed + 1;
     const theme = spawnThemeOf(factionById(gs.coop?.enemy, gs), round, gs);
     if (nests.length === 0 || !theme) return;
-    const banked = (gs.threat?.[owner] ?? 0) + nests.length * spawnThreatOf(round, gs);
+    const banked = (gs.threat?.[owner] ?? 0) + nests.reduce((sum, nest) => sum + nestSpawnOf(nest, round, gs), 0);
     const { bought, left } = hordeSpawn(theme, banked, hordeCountOf(gs, owner), gs);
     const { CHARACTERS } = rulesetOf(gs);
     let unspent = left;

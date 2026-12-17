@@ -2,10 +2,12 @@
 // rules where nests produce the Brood, a Hold Out is won early by breaking
 // every nest, and the team's planner never walks to one (`realm-arena.md`
 // §39.7), so left alone every battle ends at the round cap. Each turn, then, a
-// player's two fastest characters raid the nearest standing nest, a step at a
-// time and then with attacks (`--raid <n>` sends another number), and the planner plays the rest as guards by the
-// Shrine (`guardedView`). It is scripted and deliberately plain: a floor for
-// what a team that raids does, until the planner gets an objective of its own.
+// player's two fastest characters raid the nearest standing nest of a warband
+// that hasn't lost one yet, a step at a time and then with attacks (`--raid
+// <n>` sends another number). The planner plays the rest as guards by the
+// Shrine (`guardedView`), and the raiders too once every warband has lost a
+// nest. It is scripted and deliberately plain: a floor for what a team that
+// raids does, until the planner gets an objective of its own.
 
 import { ruleValuesOf } from "../../src/games/RealmArena/rulesets";
 import {
@@ -57,7 +59,7 @@ async function raid(game: Parameters<typeof play>[0], player: string, id: number
         const view = viewOf(battleOf(game), player);
         const fighter = fighterById(view, id);
         if (!fighter || !isStanding(fighter) || !canAct(fighter, view)) return;
-        const nests = warbandNests(view.fighters, view).filter(isStanding);
+        const nests = raidTargets(view);
         if (nests.length === 0) return;
 
         const inReach = nests.filter(nest => weaponReaches(view, fighter, nest.square));
@@ -87,6 +89,18 @@ async function raid(game: Parameters<typeof play>[0], player: string, id: number
         });
         if (stop === 0 || !(await play(game, actBy(player, { kind: "move", fighter: id, path: path.squares.slice(0, stop + 1) }))).outcome.validMove) return;
     }
+}
+
+/**
+ * The nests a raider goes for: the standing nests of every warband that hasn't
+ * lost one yet, since a nest down in every warband earns Struck the Brood (§6).
+ * Once each has lost one, none: the raiders come home and the planner plays
+ * them as guards.
+ */
+export function raidTargets(view: BattleState): Fighter[] {
+    const nests = warbandNests(view.fighters, view);
+    const struck = new Set(nests.filter(nest => !isStanding(nest)).map(nest => nest.owner));
+    return nests.filter(nest => isStanding(nest) && !struck.has(nest.owner));
 }
 
 /** Plays the turn's raid: each of the player's `count` raiders in turn, the faster first. */

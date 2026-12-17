@@ -666,7 +666,49 @@ but nobody raiding (`--raid 0`, new in this step):
   two players win the most; nothing in the catalogue scales the Brood by team
   size except the Shrine's HP and the elites' counts.
 
-No number in `catalogues/v13.ts` changes in this step.
+No number in `catalogues/v13.ts` changed in that first pass.
+
+### Rule changes, on review
+
+Reviewed against the above, two rule changes went in before any tuning:
+
+- **A damaged nest produces less** (`DAMAGED_NEST_SPAWN` 0.5): at or below
+  half its HP a nest adds half its spawn. Threat is banked, so a fraction adds
+  up, and `SPAWN_THREAT` may be fractional too.
+- **The second star is a nest down in every warband**, renamed *Struck the
+  Brood*. Breaking the whole Brood still wins on the spot.
+
+The harness's raiders now go only for warbands that haven't lost a nest, and
+come home as guards once every warband has. Same cells and seeds:
+
+| Spawn | Rise every | Nest HP | Solo | 2 players | 3 players |
+|---:|---:|---:|---|---|---|
+| 3 | 4 rounds | 15 | 0 / 0 / 0 | 9 / 9 / 3 | 0 / 0 / 0 |
+| 2 | 4 rounds | 15 | 41 / 41 / 25 | 53 / 53 / 50 | 3 / 3 / 3 |
+| 2 | 4 rounds | 25 | 0 / 0 / 0 | 16 / 16 / 9 | 0 / 0 / 0 |
+| 1 | 4 rounds | 15 | 78 / 78 / 59 | 100 / 97 / 94 | 53 / 53 / 38 |
+| 1 | 4 rounds | 25 | 63 / 56 / 16 | 78 / 75 / 59 | 3 / 3 / 3 |
+| 2 | never | 15 | 25 / 25 / 25 | 72 / 72 / 59 | 9 / 9 / 3 |
+| 1.5 | never | 15 | 63 / 63 / 59 | 84 / 84 / 81 | 34 / 31 / 19 |
+| 1.25 | never | 15 | 66 / 66 / 66 | 94 / 94 / 91 | 47 / 47 / 38 |
+| 1 | never | 15 | 81 / 81 / 78 | 100 / 100 / 97 | 84 / 81 / 56 |
+| 1 | never | 25 | 66 / 56 / 31 | 91 / 91 / 75 | 28 / 16 / 3 |
+
+(The "1, never, 25" row and the integer rows were fought with the damaged
+share rounded down; the fractional rows without. One raider each at spawn 2
+won 3%, 84% and 9%.)
+
+- **Wins now come from holding.** Every win runs to the cap, and the second
+  star is earned on the way rather than by ending the battle.
+- **The slope is gentler in finer steps.** From 1 to 1.5 in quarters, two
+  players move 6–10 points a step, inside §7's 15. Whole steps are too coarse
+  at this scale: the spawn wants quarter steps, or the prices scaled up.
+- **The spawn's rise is the biggest single lever after the spawn itself.**
+  At spawn 1, turning it off takes three players from 53% to 84%.
+- **The stars still bunch.** With the harness raiding until every warband has
+  lost a nest, a win almost always earns Struck the Brood, and the Shrine
+  ends above half in most of them, so ★★★ runs close to ★.
+- **Three players still lag**, by 15–50 points against two at the same numbers.
 
 ## How each lever was built
 

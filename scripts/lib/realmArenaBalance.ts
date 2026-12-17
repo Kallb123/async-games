@@ -21,7 +21,7 @@ import { CURRENT_RULESET_VERSION, overrideRulesetForExperiment, rulesetFor, type
 import type { RealmArenaRuleValues } from "../../src/games/RealmArena/ruleValues";
 import { battleRoundsOf, owesRally } from "../../src/games/RealmArena/RealmArenaLogic";
 import { defaultRally, rallyOptionsOf, rallyTotal, reinforcedHp, type RallyAction } from "../../src/games/RealmArena/rally";
-import { ACTION_POINTS, HOLD_OUT_STAR_INFO, HOLD_OUT_STARS, isStanding, isWarband, SHRINE_OWNER, shrineOf, viewOf, waveArrives, type BattleState, type Fighter, type HoldOutStar } from "../../src/games/RealmArena/rules";
+import { ACTION_POINTS, HOLD_OUT_STAR_INFO, HOLD_OUT_STARS, isStanding, isWarband, SHRINE_OWNER, shrineOf, viewOf, warbandNests, waveArrives, type BattleState, type Fighter, type HoldOutStar } from "../../src/games/RealmArena/rules";
 import { actBy, battleOf, endTurnBy, makeGame, musterAll, play, seededRandomValues } from "../../src/games/RealmArena/testFixtures";
 import { percentile as sortedPercentile } from "../../src/utils/performance";
 import { DEFAULT_RAIDERS, guardedView, raids, raidTurn } from "./realmArenaRaid";
@@ -258,7 +258,7 @@ export interface BattleSample {
      * where the mission has none. Optional so samples fought before stars still merge.
      */
     stars?: HoldOutStar[];
-    /** The round the Brood broke in, when the stars say it did (the round the battle ended in). */
+    /** The round the whole Brood broke in, every nest down (the round the battle ended in); absent when it didn't. */
     brokeRound?: number;
     /** The Shrine's HP at the end, never below 0; absent where there's no Shrine. */
     shrineHp?: number;
@@ -381,6 +381,7 @@ export async function simulateBattle(scenario: BalanceScenario, seed: number, te
     // The engine sets the stars on a win alone; a battle with a Shrine is one that is scored in stars, so a loss there earns none.
     const stars = game.specificGameState.stars ?? (shrine ? [] : undefined);
     const endedRound = Math.min(game.specificGameState.roundsPlayed + 1, rounds);
+    const nests = warbandNests(battleOf(game).fighters, battleOf(game));
     return {
         scenario: scenarioKey(scenario) + (team ? ` · team plays ${team.label}` : ""),
         ...(team ? { teamPlanner: team.label } : {}),
@@ -395,7 +396,7 @@ export async function simulateBattle(scenario: BalanceScenario, seed: number, te
         teamDowned: teamFighters.filter(fighter => !isStanding(fighter)).length,
         enemyDowned: enemy.filter(fighter => !isStanding(fighter)).length,
         waves,
-        ...(stars ? { stars: [...stars], ...(stars.includes("broke") ? { brokeRound: endedRound } : {}) } : {}),
+        ...(stars ? { stars: [...stars], ...(game.endReason === "teamwin" && nests.length > 0 && !nests.some(isStanding) ? { brokeRound: endedRound } : {}) } : {}),
         ...(shrine ? { shrineHp: Math.max(0, shrine.hp) } : {}),
         ms: Math.round(performance.now() - started),
     };
@@ -479,7 +480,7 @@ function starStatsOf(samples: readonly BattleSample[]): StarStats | undefined {
     const earned = (sample: BattleSample) => sample.stars?.length ?? 0;
     const counts = [1, 2, 3].map(least => samples.filter(sample => earned(sample) >= least).length);
     const intervals = counts.map(count => wilson(count, samples.length));
-    const broke = samples.filter(sample => sample.stars?.includes("broke"));
+    const broke = samples.filter(sample => sample.brokeRound !== undefined);
     const shrines = samples.flatMap(sample => sample.shrineHp === undefined ? [] : [sample.shrineHp]);
     return {
         atLeast: counts.map(count => count / samples.length) as StarStats["atLeast"],
@@ -487,7 +488,7 @@ function starStatsOf(samples: readonly BattleSample[]): StarStats | undefined {
         atLeastHigh: intervals.map(interval => interval.high) as StarStats["atLeastHigh"],
         byStar: Object.fromEntries(HOLD_OUT_STARS.map(star => [star, samples.filter(sample => sample.stars?.includes(star)).length / samples.length])) as Record<HoldOutStar, number>,
         broken: broke.length,
-        brokeMean: broke.length > 0 ? mean(broke.map(sample => sample.brokeRound ?? sample.endedRound)) : undefined,
+        brokeMean: broke.length > 0 ? mean(broke.map(sample => sample.brokeRound!)) : undefined,
         shrineHpMean: shrines.length > 0 ? mean(shrines) : undefined,
     };
 }

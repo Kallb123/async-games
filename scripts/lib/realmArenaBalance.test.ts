@@ -82,7 +82,7 @@ describe("the balance harness's stars (realm-arena-hold-out.md §7)", () => {
         expect(battle.shrineHp).toBeGreaterThanOrEqual(0);
         expect(Array.isArray(battle.stars)).toBe(true);
         if (!battle.won) expect(battle.stars).toEqual([]);
-        if (battle.stars!.includes("broke")) expect(battle.brokeRound).toBe(battle.endedRound);
+        if (battle.brokeRound !== undefined) expect(battle.brokeRound).toBe(battle.endedRound);
     }, 60_000);
 
     it("adds the stars up over a scenario, and leaves them out of one whose samples have none", () => {
@@ -118,7 +118,7 @@ describe("the balance harness's stars (realm-arena-hold-out.md §7)", () => {
             sample({ scenario: "centre" }),
         ]));
         expect(report).toContain("### Stars (Normal targets §7: ★ 70–85%, ★★ 35–55%, ★★★ 10–25%)");
-        expect(report).toContain("| Scenario | ★ | ★★ | ★★★ | Held | Broke the Brood | Unscathed | Brood broken (mean round) | Shrine HP at end |");
+        expect(report).toContain("| Scenario | ★ | ★★ | ★★★ | Held | Struck the Brood | Unscathed | Brood broken (mean round) | Shrine HP at end |");
         expect(report).toContain("| brood | 100% (21%–100%) | 100% (21%–100%) | 0% (0%–79%) | 100% | 100% | 0% | 1 (round 9.0) | 12.0 |");
         expect(report.split("### Stars")[1].split("### brood")[0]).not.toContain("| centre |");
     });
