@@ -64,7 +64,7 @@ describe("the raid policy", () => {
         expect(raidTargets(battle)).toEqual(nests);
         const owners = [...new Set(nests.map(nest => nest.owner))];
         const firstOf = (owner: string) => nests.find(nest => nest.owner === owner)!;
-        const down = (fighters: Fighter[], fallen: Fighter[]) => fighters.map(fighter => fallen.includes(fighter) ? { ...fighter, hp: 0 } : fighter);
+        const down = (fighters: readonly Fighter[], fallen: Fighter[]) => fighters.map(fighter => fallen.includes(fighter) ? { ...fighter, hp: 0 } : fighter);
         const struck = { ...battle, fighters: down(battle.fighters, [firstOf(owners[0])]) };
         expect(raidTargets(struck).some(nest => nest.owner === owners[0])).toBe(false);
         const everyOne = { ...battle, fighters: down(battle.fighters, owners.map(firstOf)) };
