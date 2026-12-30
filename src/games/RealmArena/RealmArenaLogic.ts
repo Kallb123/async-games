@@ -1,4 +1,4 @@
-import { ruleValuesOf, rulesetOf, type RulesContext } from "@/games/RealmArena/rulesets";
+import { ruleValuesOf, rulesetOf, type RealmArenaRuleset, type RulesContext } from "@/games/RealmArena/rulesets";
 import { canReinforce, cleanRally, crowdedOut, isRallyAction, rallied, rallyHp, rallyRefusal, type RallyAction } from "@/games/RealmArena/rally";
 import type { IGameData } from "@/utils/mongodb/GameData";
 import type { uuidString } from "@/utils/apiModels/GameDataApi";
@@ -581,16 +581,107 @@ function whose(fighters: readonly Fighter[], id: number, actor: string, coop: IR
     return own ? `their ${name}` : `${possessive(ownerToken(fighter.owner, coop, context))} ${name}`;
 }
 
+/** What `clause` tells each event with: who is who to the line's reader, and the battle's catalogue. */
+interface ClauseContext {
+    /** A character, as the line names it (`whose`). */
+    name: (id: number) => string;
+    /** Whom a blast hit, of the characters the line's reader saw (§27.2). */
+    hitIn: (targets: readonly number[]) => readonly number[];
+    actor: string;
+    coop: IRealmArenaCoop | undefined;
+    context: RulesContext | undefined;
+    rules: RealmArenaRuleset;
+    /** Whether the enemy is still hidden (§29.3): its effects are told without their names. */
+    hidden: boolean;
+}
+
+/** ", hitting 2 characters for 3", or nothing when it hit nobody the reader saw; `each` false leaves the damage out, for a blast that did each its own. */
+function hitting({ hitIn }: ClauseContext, event: { targets: readonly number[]; damage: number }, each: boolean): string {
+    const hit = hitIn(event.targets).length;
+    return hit === 0 ? "" : `, hitting ${pluralize(hit, "character")}${each ? ` for ${event.damage}` : ""}`;
+}
+
+/** "a hit for 3", "a graze for 1", "a miss". */
+const landed = (damage: number, graze: boolean) => damage === 0 ? "a miss" : `${graze ? "a graze" : "a hit"} for ${damage}`;
+
+function shotClause({ name, rules }: ClauseContext, event: Extract<BattleEvent, { kind: "shot" }>): string {
+    const result = landed(event.damage, event.result === "graze");
+    if (event.reaction) return `${name(event.fighter)} fired on overwatch: ${result}`;
+    const how = event.via ? `fired ${rules.ABILITIES[event.via]!.name} at` : "shot";
+    return `${how} ${name(event.target)} with ${name(event.fighter)} (${event.chance}%): ${result}`;
+}
+
+function struckClause({ name, rules }: ClauseContext, event: Extract<BattleEvent, { kind: "struck" }>): string {
+    // A Leap's landing, a Shove's collision or a bounce: no strike, and no roll.
+    if (event.via) return `hit ${name(event.target)} with ${name(event.fighter)}'s ${rules.ABILITIES[event.via]!.name} for ${event.damage}`;
+    // A strike that rolled and missed did no damage: "and missed", as a shot's "a miss".
+    const outcome = event.missed ? "and missed" : `for ${event.damage}`;
+    return event.reaction
+        ? `${name(event.fighter)} struck on guard ${outcome}`
+        : `struck ${name(event.target)} with ${name(event.fighter)} ${outcome}`;
+}
+
+function healedClause({ name }: ClauseContext, event: Extract<BattleEvent, { kind: "healed" }>): string {
+    const hp = event.hp > 0 ? ` for ${event.hp}` : "";
+    const self = event.target === event.fighter;
+    if (event.via === "draught") return `healed ${name(event.target)} with ${self ? "its" : `${name(event.fighter)}'s`} healing draught${hp}`;
+    // A Purify, a Heal or a Regrowth on the healer itself needs no "with" to say so.
+    return `${event.via === "purify" ? "purified" : "healed"} ${name(event.target)}${self ? "" : ` with ${name(event.fighter)}`}${hp}`;
+}
+
+function movedClause({ name, rules }: ClauseContext, event: Extract<BattleEvent, { kind: "moved" }>): string {
+    const how = event.via ? `moved with ${rules.ABILITIES[event.via]!.name}` : event.sneaking ? "sneaked" : "moved";
+    return `${how} ${name(event.fighter)}`;
+}
+
+function areaClause(c: ClauseContext, event: Extract<BattleEvent, { kind: "fireball" | "iceBall" | "bile" | "dynamite" }>): string {
+    const hit = pluralize(c.hitIn(event.targets).length, "character");
+    return `${ACTION_PHRASES[event.kind]} with ${c.name(event.fighter)}, hitting ${hit}${event.damages ? "" : ` for ${event.damage}`}`;
+}
+
+function burnedClause({ name, rules, hidden }: ClauseContext, event: Extract<BattleEvent, { kind: "burned" }>): string {
+    if (!event.effect) return `${name(event.fighter)} burned for ${event.damage}`;
+    return `${name(event.fighter)} took ${event.damage} damage from ${hidden ? "an effect" : rules.EFFECTS[event.effect]!.name}`;
+}
+
+/** How each kind of event is told in a history line. */
+const CLAUSES: { [K in BattleEvent["kind"]]: (c: ClauseContext, event: BattleEvent & { kind: K }) => string } = {
+    ability: ({ name, rules }, event) => `used ${rules.ABILITIES[event.ability]!.name} with ${name(event.fighter)}${event.fizzled ? `, but there was no room to stand it` : ""}`,
+    hatched: ({ name }, event) => `${ACTION_PHRASES.hatch} with ${name(event.fighter)}`,
+    moved: movedClause,
+    shot: shotClause,
+    struck: struckClause,
+    fireball: areaClause,
+    iceBall: areaClause,
+    bile: areaClause,
+    dynamite: areaClause,
+    downed: ({ name }, event) => `${name(event.fighter)} is down`,
+    healed: healedClause,
+    thrown: (c, event) => `threw a ${c.rules.ITEMS[event.item].name.toLowerCase()} with ${c.name(event.fighter)}${hitting(c, event, event.damage > 0)}`,
+    blasted: (_, event) => `blasted away ${pluralize(event.squares.length, "square")} of low cover`,
+    demolished: (c, event) => `used ${c.rules.ABILITIES.demolish.name} with ${c.name(event.fighter)}${hitting(c, event, !event.damages)}`,
+    marked: ({ name, rules }, event) => `used ${rules.ABILITIES.huntersMark.name} with ${name(event.fighter)}`,
+    burst: (c, event) => `burst ${c.name(event.fighter)}${event.downed ? " as it fell" : ""}${hitting(c, event, !event.damages)}`,
+    raised: ({ name }, event) => `raised ${name(event.target)} with ${name(event.fighter)}`,
+    hunkered: ({ name }, event) => `hunkered ${name(event.fighter)} down`,
+    shieldWall: ({ name }, event) => `raised a shield wall with ${name(event.fighter)}`,
+    watching: ({ name }, event) => `put ${name(event.fighter)} on watch`,
+    spotted: ({ name }, event) => `${name(event.fighter)} found ${name(event.by)} in its way, and went round`,
+    effect: ({ name, rules }, event) => `${name(event.fighter)} is ${event.change === "cleared" ? "no longer " : ""}${rules.EFFECTS[event.effect]!.state}`,
+    burned: burnedClause,
+    scored({ actor, coop, context }, event) {
+        const who = event.player === actor ? "scored" : `${ownerToken(event.player, coop, context)} scored`;
+        return `${who} ${event.points} for ${SCORED_FOR[event.reason]}`;
+    },
+};
+
 /**
  * What one event says. The acting player's own deeds start with a verb, so
  * they read straight on from the name; anyone else's start with who did it.
  */
 function clause(event: BattleEvent, fighters: readonly Fighter[], actor: string, coop: IRealmArenaCoop | undefined, seen?: (id: number) => boolean, context?: RulesContext): string {
-    const { ABILITIES, EFFECTS, ITEMS } = rulesetOf(context);
     const name = (id: number) => whose(fighters, id, actor, coop, seen, context);
-    // Whom a blast hit, of the characters the line's reader saw (§27.2).
     const hitIn = (targets: readonly number[]) => seen ? targets.filter(seen) : targets;
-    const landed = (damage: number, graze: boolean) => damage === 0 ? "a miss" : `${graze ? "a graze" : "a hit"} for ${damage}`;
     const hidden = enemyHidden(coop);
     const warbands = (id: number) => isWarband(fighters.find(one => one.id === id)?.owner ?? "");
     // An effect a hidden enemy left names the weapon it came from — Corroded
@@ -599,63 +690,8 @@ function clause(event: BattleEvent, fighters: readonly Fighter[], actor: string,
     if (hidden && event.kind === "effect" && event.change !== "cleared" && (isWarband(actor) || !warbands(event.fighter))) return `${name(event.fighter)} is afflicted`;
     const veiled = hidden && "fighter" in event && warbands(event.fighter) ? veiledClause(event, name, hitIn) : undefined;
     if (veiled !== undefined) return veiled;
-    switch (event.kind) {
-        case "ability": return `used ${ABILITIES[event.ability]!.name} with ${name(event.fighter)}${event.fizzled ? `, but there was no room to stand it` : ""}`;
-        case "hatched": return `${ACTION_PHRASES.hatch} with ${name(event.fighter)}`;
-        case "moved": return `${event.via ? `moved with ${ABILITIES[event.via]!.name}` : event.sneaking ? "sneaked" : "moved"} ${name(event.fighter)}`;
-        case "shot":
-            return event.reaction
-                ? `${name(event.fighter)} fired on overwatch: ${landed(event.damage, event.result === "graze")}`
-                : `${event.via ? `fired ${ABILITIES[event.via]!.name} at` : "shot"} ${name(event.target)} with ${name(event.fighter)} (${event.chance}%): ${landed(event.damage, event.result === "graze")}`;
-        case "struck": {
-            // A Leap's landing, a Shove's collision or a bounce: no strike, and no roll.
-            if (event.via) return `hit ${name(event.target)} with ${name(event.fighter)}'s ${ABILITIES[event.via]!.name} for ${event.damage}`;
-            // A strike that rolled and missed did no damage: "and missed", as a shot's "a miss".
-            const outcome = event.missed ? "and missed" : `for ${event.damage}`;
-            return event.reaction
-                ? `${name(event.fighter)} struck on guard ${outcome}`
-                : `struck ${name(event.target)} with ${name(event.fighter)} ${outcome}`;
-        }
-        case "fireball":
-        case "iceBall":
-        case "bile":
-        case "dynamite":
-            return `${ACTION_PHRASES[event.kind]} with ${name(event.fighter)}, hitting ${pluralize(hitIn(event.targets).length, "character")}${event.damages ? "" : ` for ${event.damage}`}`;
-        case "downed": return `${name(event.fighter)} is down`;
-        case "healed": {
-            const hp = event.hp > 0 ? ` for ${event.hp}` : "";
-            const self = event.target === event.fighter;
-            if (event.via === "draught") return `healed ${name(event.target)} with ${self ? "its" : `${name(event.fighter)}'s`} healing draught${hp}`;
-            // A Purify, a Heal or a Regrowth on the healer itself needs no "with" to say so.
-            return `${event.via === "purify" ? "purified" : "healed"} ${name(event.target)}${self ? "" : ` with ${name(event.fighter)}`}${hp}`;
-        }
-        case "thrown": {
-            const hit = hitIn(event.targets).length === 0 ? ""
-                : `, hitting ${pluralize(hitIn(event.targets).length, "character")}${event.damage > 0 ? ` for ${event.damage}` : ""}`;
-            return `threw a ${ITEMS[event.item].name.toLowerCase()} with ${name(event.fighter)}${hit}`;
-        }
-        case "blasted": return `blasted away ${pluralize(event.squares.length, "square")} of low cover`;
-        case "demolished": {
-            const hit = hitIn(event.targets).length === 0 ? "" : `, hitting ${pluralize(hitIn(event.targets).length, "character")}${event.damages ? "" : ` for ${event.damage}`}`;
-            return `used ${ABILITIES.demolish.name} with ${name(event.fighter)}${hit}`;
-        }
-        case "marked": return `used ${ABILITIES.huntersMark.name} with ${name(event.fighter)}`;
-        case "burst": {
-            const hit = hitIn(event.targets).length === 0 ? "" : `, hitting ${pluralize(hitIn(event.targets).length, "character")}${event.damages ? "" : ` for ${event.damage}`}`;
-            return `burst ${name(event.fighter)}${event.downed ? " as it fell" : ""}${hit}`;
-        }
-        case "raised": return `raised ${name(event.target)} with ${name(event.fighter)}`;
-        case "hunkered": return `hunkered ${name(event.fighter)} down`;
-        case "shieldWall": return `raised a shield wall with ${name(event.fighter)}`;
-        case "watching": return `put ${name(event.fighter)} on watch`;
-        case "spotted": return `${name(event.fighter)} found ${name(event.by)} in its way, and went round`;
-        case "effect": return `${name(event.fighter)} is ${event.change === "cleared" ? "no longer " : ""}${EFFECTS[event.effect]!.state}`;
-        case "burned": return event.effect ? `${name(event.fighter)} took ${event.damage} damage from ${hidden ? "an effect" : EFFECTS[event.effect]!.name}` : `${name(event.fighter)} burned for ${event.damage}`;
-        case "scored": {
-            const who = event.player === actor ? "scored" : `${ownerToken(event.player, coop, context)} scored`;
-            return `${who} ${event.points} for ${SCORED_FOR[event.reason]}`;
-        }
-    }
+    const told: ClauseContext = { name, hitIn, actor, coop, context, rules: rulesetOf(context), hidden };
+    return (CLAUSES[event.kind] as (c: ClauseContext, event: BattleEvent) => string)(told, event);
 }
 
 /**
@@ -2269,6 +2305,28 @@ function blockFrom(data: IRealmArenaGameData, k: number, roll: Roll, turns: Enem
 }
 
 /**
+ * One action of a warband's turn, as `next` picks it — the next recorded one
+ * on a replay, or the planner's from its side's view live — applied. Undefined when there
+ * is none, or when it fails. The planner, and any rule an action it chose
+ * trips over, can't fail the player's End turn — or wedge the turn timer's,
+ * which runs it on every sweep — so a failure is logged and ends the step
+ * there. `applyAction` changes nothing until the action has been worked out,
+ * so the battle stands as the last one left it.
+ */
+function warbandStep(data: IRealmArenaGameData, owner: string, next: () => unknown, roll: Roll): Applied | undefined {
+    try {
+        const action = next();
+        if (action === undefined) return undefined;
+        const applied = applyAction(data, owner, action, roll);
+        if (!applied) console.warn(`Realm Arena game ${data.gameId}: ${owner}'s ${(action as Partial<Action>)?.kind} was refused, so its turn ends here`);
+        return applied;
+    } catch (error) {
+        console.error(`Realm Arena game ${data.gameId}: ${owner}'s turn threw, so it ends here`, error);
+        return undefined;
+    }
+}
+
+/**
  * Warband `k`'s turn (§29.4). It begins as a player's does (`startTurn`),
  * then it takes one action at a time through `applyAction` — the next
  * recorded one on a replay, otherwise the planner's choice from its side's
@@ -2303,37 +2361,19 @@ function warbandTurn(data: IRealmArenaGameData, moves: { recorded: readonly unkn
     // list, so a replay plays them back from `moves.recorded` and never asks.
     let swarming = !moves.recorded && battleOf(gs).fighters.some(fighter => fighter.owner === owner && isCombatant(fighter, gs) && isMinion(fighter, gs)) ? swarmMemo() : undefined;
     const hunt = gs.coop?.mission === "holdOut" ? gs.sightings?.[owner] ?? [] : undefined;
+    const plan = () => {
+        const view = viewOf(battleOf(gs), owner);
+        return swarming ? swarmAction(view, owner, hunt, swarming) : nextAction(view, owner, gs.roundsPlayed + 1, hunt, memo);
+    };
     while (!over()) {
         const step = turn.steps.length;
         if (!moves.recorded && (step === cap || Date.now() > deadline)) break;
-        let action: unknown, applied: Applied | undefined;
-        // The planner, and any rule an action it chose trips over, can't fail
-        // the player's End turn — or wedge the turn timer's, which runs it on
-        // every sweep. `applyAction` changes nothing until the action has
-        // been worked out, so the battle stands as the last one left it.
-        try {
-            const view = moves.recorded ? undefined : viewOf(battleOf(gs), owner);
-            action = view === undefined ? moves.recorded?.[step]
-                : swarming ? swarmAction(view, owner, hunt, swarming)
-                : nextAction(view, owner, gs.roundsPlayed + 1, hunt, memo);
-            if (action === undefined) {
-                // The swarm step is over: the planner's turn begins.
-                if (swarming) { swarming = undefined; continue; }
-                break;
-            }
-            applied = applyAction(data, owner, action, moves.roll);
-        } catch (error) {
-            console.error(`Realm Arena game ${data.gameId}: ${owner}'s turn threw, so it ends here`, error);
-            // A swarm step that fails ends there, and the planner still plays.
-            if (swarming) { swarming = undefined; continue; }
-            break;
-        }
-        if (!applied) {
-            console.warn(`Realm Arena game ${data.gameId}: ${owner}'s ${(action as Partial<Action>)?.kind} was refused, so its turn ends here`);
-            if (swarming) { swarming = undefined; continue; }
-            break;
-        }
-        turn.steps.push({ action: applied.action, events: applied.events, told: applied.told, after: boardOf(gs) });
+        const recorded = moves.recorded;
+        const applied = warbandStep(data, owner, recorded ? () => recorded[step] : plan, moves.roll);
+        if (applied) turn.steps.push({ action: applied.action, events: applied.events, told: applied.told, after: boardOf(gs) });
+        // With nothing more to do, or a step that failed, the swarm step is over and the planner's turn begins; the planner's ends the turn.
+        else if (swarming) swarming = undefined;
+        else break;
     }
     if (!over()) {
         const ended = applyEndTurn(data, owner, [], nestsOnly);
@@ -2357,6 +2397,53 @@ function warbandBlock(data: IRealmArenaGameData, moves: WarbandMoves): EnemyTurn
         turns.push(warbandTurn(data, { recorded: moves.recorded && (moves.recorded[turns.length] ?? []), roll: moves.roll }, k));
     }
     return turns;
+}
+
+/**
+ * The warband turn after `from`'s, outside a block, into `enemy`: played here,
+ * or — `deferred`, for a warband with someone standing — made due, which is
+ * true, and the hand-off stops there for the warband's own command.
+ */
+function warbandAfter(data: IRealmArenaGameData, from: string, moves: WarbandMoves, deferred: boolean, enemy: EnemyTurn[]): boolean {
+    const gs = data.specificGameState;
+    const k = deferred ? warbandDue(gs) : undefined;
+    if (k !== undefined && warbandFights(gs, k)) {
+        gs.warbandDue = { warband: k, from };
+        return true;
+    }
+    // Played here: live, a nest-only warband's empty turn needs no planning.
+    enemy.push(...warbandTurns(data, { recorded: deferred ? [] : moves.recorded?.[0], roll: moves.roll }));
+    return false;
+}
+
+/**
+ * The warbands' block after the last player to go (`seat`), into `enemy`:
+ * played whole, or — `deferred` — up to the first warband with someone
+ * standing, which is made due: true, and the hand-off stops there.
+ */
+function blockAfter(data: IRealmArenaGameData, seat: string, moves: WarbandMoves, deferred: boolean, enemy: EnemyTurn[]): boolean {
+    if (!deferred) {
+        enemy.push(...warbandBlock(data, moves));
+        return false;
+    }
+    const k = blockFrom(data, 0, moves.roll, enemy);
+    if (k === undefined) return false;
+    data.specificGameState.warbandDue = { warband: k, from: seat };
+    return true;
+}
+
+/**
+ * The round turning over as the turn passes back round the table (§13.8): the
+ * nests produce and the Shrine's burning ticks, where nests produce the enemy
+ * (realm-arena-hold-out.md §5), or else a wave lands. `begin` begins a turn.
+ */
+function turnRound(data: IRealmArenaGameData, version: number, begin: (owner: string) => void) {
+    const gs = data.specificGameState;
+    gs.roundsPlayed += 1;
+    if (!nestsProduce(gs.coop?.mission, gs)) return landWave(data, version);
+    if (!battleIsOver(gs)) beginRound(data);
+    // The Shrine has no turn of its own: what burns it ticks as each round begins (realm-arena-hold-out.md §5.2).
+    if (shrineOf(gs) && !battleIsOver(gs)) begin(SHRINE_OWNER);
 }
 
 /**
@@ -2389,15 +2476,7 @@ function handOff(data: IRealmArenaGameData, from: string, moves: WarbandMoves, v
     const order = data.gameState.turnOrder;
     const blocks = gs.coop?.teamBlocks === true;
     const enemy: EnemyTurn[] = [];
-    if (!resumed && !blocks && !battleIsOver(gs)) {
-        const k = deferred ? warbandDue(gs) : undefined;
-        if (k !== undefined && warbandFights(gs, k)) {
-            gs.warbandDue = { warband: k, from };
-            return { enemy, started: [] };
-        }
-        // Played here: live, a nest-only warband's empty turn needs no planning.
-        enemy.push(...warbandTurns(data, { recorded: deferred ? [] : moves.recorded?.[0], roll: moves.roll }));
-    }
+    if (!resumed && !blocks && !battleIsOver(gs) && warbandAfter(data, from, moves, deferred, enemy)) return { enemy, started: [] };
     const started: BattleEvent[] = [];
     // In fog, what each player was told of it all, line by line (§27.2).
     const startedTold: Told | undefined = gs.fog ? Object.fromEntries(order.map(viewer => [viewer, []])) : undefined;
@@ -2416,24 +2495,12 @@ function handOff(data: IRealmArenaGameData, from: string, moves: WarbandMoves, v
         // their turn or was burned out at the start of it, and the next seat
         // is then worked out again: a warband may have wiped a squad out.
         if (blocks && wraps() && !battleIsOver(gs) && !blockPlayed) {
-            if (!deferred) enemy.push(...warbandBlock(data, moves));
-            else {
-                const k = blockFrom(data, 0, moves.roll, enemy);
-                if (k !== undefined) {
-                    gs.warbandDue = { warband: k, from: seat };
-                    return { enemy, started, startedTold };
-                }
-            }
+            if (blockAfter(data, seat, moves, deferred, enemy)) return { enemy, started, startedTold };
             next = nextSeat(data, seat);
         }
         blockPlayed = false;
         if (wraps()) {
-            gs.roundsPlayed += 1;
-            if (nestsProduce(gs.coop?.mission, gs)) {
-                if (!battleIsOver(gs)) beginRound(data);
-                // The Shrine has no turn of its own: what burns it ticks as each round begins (realm-arena-hold-out.md §5.2).
-                if (shrineOf(gs) && !battleIsOver(gs)) begin(SHRINE_OWNER);
-            } else landWave(data, version);
+            turnRound(data, version, begin);
             // A wave that left a wiped-out squad a choice to make gives it its turn back (§39.4).
             if (gs.rallyOwed) next = nextSeat(data, seat);
         }

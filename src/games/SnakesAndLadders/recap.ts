@@ -1,5 +1,6 @@
 import type { IRecapAdapter, IGameEvent, IRecapSummary, IRecapTip } from "@/utils/games/recap";
 import type { ITurnSnapshot } from "@/utils/games/replay";
+import { eventBase } from "@/utils/games/recapEvents";
 import type { IGameCommand, ICommandOutcome } from "@/utils/apiModels/GameLogic";
 import {
     SNAKES_AND_LADDERS_LADDERS,
@@ -72,11 +73,7 @@ function toEvents(
 
     return [
         {
-            id: command.id,
-            commandId: command.id,
-            timestamp: command.timestamp,
-            actorId: command.senderId,
-            actorUsername: name,
+            ...eventBase(command),
             type,
             glyph,
             title,

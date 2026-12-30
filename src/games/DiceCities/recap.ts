@@ -1,5 +1,6 @@
 import type { IRecapAdapter, IGameEvent, IRecapSummary, IRecapTip } from "@/utils/games/recap";
 import type { ITurnSnapshot } from "@/utils/games/replay";
+import { eventsByCommand, recapStep, type RecapStep } from "@/utils/games/recapEvents";
 import type { IGameCommand, ICommandOutcome } from "@/utils/apiModels/GameLogic";
 import { IDiceCitiesDiceRollOutcome } from "@/utils/apiModels/GameLogic";
 import type { IDiceCitiesTvStationOutcome, IDiceCitiesBusinessCenterOutcome } from "@/utils/apiModels/GameLogic";
@@ -28,173 +29,140 @@ function coinChangeDetail(changes: Map<string, number>, state: IDiceCitiesGameSt
     return parts.length ? parts.join(", ") : `no ${theme.words.coins}`;
 }
 
+/** A replayed Dice Cities command, with the theme the game was played in. */
+type DCStep = RecapStep<IDiceCitiesGameStateResponse | undefined> & { theme: DiceCitiesTheme };
+
+const ROLLS = new Set(["DiceCitiesRequestDiceRoll", "DiceCitiesRequestRadioTowerReroll"]);
+
+// ── Dice roll (and Radio Tower re-roll): the turn's headline beat. ──────────
+// A Harbour owner's 10+ roll pays out one step later, when they take or
+// decline the +2, so that command carries the beat instead.
+function rollEvents({ nextState: state, command, outcome, name, base, theme }: DCStep): IGameEvent[] {
+    if (ROLLS.has(command.className) && state?.awaitingHarbourChoice) return [];
+    const roll = outcome as IDiceCitiesDiceRollOutcome;
+    const total = roll.roll2 ? roll.roll1 + roll.roll2 : roll.roll1;
+    const dicePart = roll.roll2 ? ` (${roll.roll1}+${roll.roll2})` : "";
+    const reroll = command.className === "DiceCitiesRequestRadioTowerReroll";
+
+    // moneyChanges is a live Map keyed by userId: the roller's own net plus
+    // every coin a café/restaurant/stadium moved between players this roll.
+    const changes = roll.moneyChanges instanceof Map ? roll.moneyChanges : new Map<string, number>();
+    const affectedIds = [...changes.entries()].filter(([, v]) => v !== 0).map(([id]) => id);
+
+    // The Harbour's +2 lands on the dice that were already thrown, so its
+    // event tells the whole story: what came up, and what it became.
+    const tookHarbourBonus = command.className === "DiceCitiesRequestHarbourBonus" && (command as unknown as { addBonus?: boolean }).addBonus === true;
+    const title = tookHarbourBonus
+        ? `${name} rolled ${total}${dicePart}, ${theme.cards[DiceCitiesCardIds.HARBOUR].title} +${HARBOUR_BONUS} → ${total + HARBOUR_BONUS}`
+        : `${name} ${reroll ? "re-rolled" : "rolled"} ${total}${dicePart}`;
+    return [{
+        ...base,
+        type: reroll ? "dc_reroll" : "dc_roll",
+        glyph: tookHarbourBonus ? "⚓" : "🎲",
+        title,
+        detail: coinChangeDetail(changes, state, theme),
+        affectedIds,
+    }];
+}
+
+// ── Harbour built: a Docks landmark, but never part of the win race. ───────
+function harbourEvents({ name, base, theme }: DCStep): IGameEvent[] {
+    return [{
+        ...base,
+        type: "dc_harbour",
+        glyph: "⚓",
+        title: `${name} built the ${theme.cards[DiceCitiesCardIds.HARBOUR].title}`,
+        detail: `+${HARBOUR_BONUS} on a ${HARBOUR_MIN_ROLL} or better`,
+    }];
+}
+
+// ── Landmark unlocked: progress toward the four-landmark win. ───────────────
+function landmarkEvents({ nextState: state, command, name, base, theme }: DCStep): IGameEvent[] {
+    const card = theme.cards[LANDMARK_BY_COMMAND[command.className]];
+    const roller = playerByUserId(state, command.senderId);
+    const built = roller ? landmarkCount(roller) : 0;
+    const won = built >= LANDMARKS.length;
+    return [{
+        ...base,
+        type: "dc_landmark",
+        glyph: won ? "🏆" : "🏛️",
+        title: won
+            ? `${name} built the ${card.title} — all four ${theme.words.landmarks}!`
+            : `${name} unlocked the ${card.title}`,
+        detail: won ? "winner!" : `${built}/${LANDMARKS.length} ${theme.words.landmarks}`,
+    }];
+}
+
+// ── Establishment bought. ───────────────────────────────────────────────────
+function purchaseEvents({ command, name, base, theme }: DCStep): IGameEvent[] {
+    const card = theme.cards[(command as unknown as { cardId: string }).cardId];
+    if (!card) return [];
+    return [{ ...base, type: "dc_buy", glyph: "🏬", title: `${name} bought a ${card.title}`, detail: `${card.cost}🪙` }];
+}
+
+// ── TV Station: coins stolen from a chosen opponent, mid-roll. ─────────────
+// Unlike the café/restaurant steals folded into the roll's own moneyChanges,
+// this is a separate follow-up command - so it needs its own event, and
+// only once the steal has actually happened (the outcome carries no
+// stolenFromId while the selection is still outstanding).
+function tvStationEvents({ nextState: state, command, outcome, name, base, theme }: DCStep): IGameEvent[] {
+    const tv = outcome as IDiceCitiesTvStationOutcome;
+    if (!tv.stolenFromId) return [];
+    const victim = playerByUserId(state, tv.stolenFromId);
+    return [{
+        ...base,
+        type: "dc_tvsteal",
+        glyph: "📺",
+        title: `${name} used the ${theme.cards[DiceCitiesCardIds.TV_STATION].title} to steal from ${victim?.username ?? "an opponent"}`,
+        detail: `${tv.stolenAmount ?? 0}🪙`,
+        affectedIds: [command.senderId, tv.stolenFromId],
+    }];
+}
+
+// ── Business Center: a card swapped for one of an opponent's. ──────────────
+// Either selection command can be the one that completes the trade
+// (whichever side picks last), so both are checked here the same way -
+// only the one carrying the finished swap's fields produces an event.
+function businessCenterEvents({ nextState: state, command, outcome, name, base, theme }: DCStep): IGameEvent[] {
+    const bc = outcome as IDiceCitiesBusinessCenterOutcome;
+    if (!bc.tradedWithId || !bc.gaveCardId || !bc.receivedCardId) return [];
+    const gave = theme.cards[bc.gaveCardId];
+    const received = theme.cards[bc.receivedCardId];
+    if (!gave || !received) return [];
+    const opponent = playerByUserId(state, bc.tradedWithId);
+    return [{
+        ...base,
+        type: "dc_bctrade",
+        glyph: "🔄",
+        title: `${name} used the ${theme.cards[DiceCitiesCardIds.BUSINESS_CENTER].title} to steal ${opponent?.username ?? "an opponent"}'s ${received.title}`,
+        detail: `gave a ${gave.title} for it`,
+        affectedIds: [command.senderId, bc.tradedWithId],
+    }];
+}
+
+// Passes, and closing a purchase's hold, don't earn their own recap row.
+const BY_COMMAND: Readonly<Record<string, (step: DCStep) => IGameEvent[]>> = {
+    DiceCitiesRequestDiceRoll: rollEvents,
+    DiceCitiesRequestRadioTowerReroll: rollEvents,
+    DiceCitiesRequestHarbourBonus: rollEvents,
+    DiceCitiesRequestUnlockHarbour: harbourEvents,
+    ...Object.fromEntries(Object.keys(LANDMARK_BY_COMMAND).map(className => [className, landmarkEvents])),
+    DiceCitiesRequestCardPurchase: purchaseEvents,
+    DiceCitiesRequestTvStationSelection: tvStationEvents,
+    DiceCitiesRequestBusinessCenterOwnSelection: businessCenterEvents,
+    DiceCitiesRequestBusinessCenterOpponentSelection: businessCenterEvents,
+};
+
 // Turns one replayed Dice Cities command into zero or more recap events. The
 // meaningful beats are the roll (whose money movement already folds in every
 // café/restaurant steal via the recorded moneyChanges), each establishment
 // bought, and each of the four landmarks unlocked — the win-condition race.
-function toEvents(
-    _prev: ITurnSnapshot,
-    next: ITurnSnapshot,
-    command: IGameCommand,
-    outcome: ICommandOutcome
-): IGameEvent[] {
-    const name = command.senderUsername;
+function toEvents(prev: ITurnSnapshot, next: ITurnSnapshot, command: IGameCommand, outcome: ICommandOutcome): IGameEvent[] {
+    const step = recapStep<IDiceCitiesGameStateResponse | undefined>(prev, next, command, outcome);
     // The theme the game was played in, read off the state the replay engine
     // just rebuilt — so a recap names the cards the way the board did, and an
     // event replayed from a game older than themes reads as it always did.
-    const state = next.specificGameState as IDiceCitiesGameStateResponse | undefined;
-    const theme = diceCitiesTheme(state?.theme);
-    const base = {
-        id: command.id,
-        commandId: command.id,
-        timestamp: command.timestamp,
-        actorId: command.senderId,
-        actorUsername: name,
-    };
-
-    // ── Dice roll (and Radio Tower re-roll): the turn's headline beat. ──────────
-    // A Harbour owner's 10+ roll pays out one step later, when they take or
-    // decline the +2, so that command carries the beat instead.
-    if (
-        (command.className === "DiceCitiesRequestDiceRoll" || command.className === "DiceCitiesRequestRadioTowerReroll") &&
-        state?.awaitingHarbourChoice
-    ) {
-        return [];
-    }
-    if (
-        command.className === "DiceCitiesRequestDiceRoll" ||
-        command.className === "DiceCitiesRequestRadioTowerReroll" ||
-        command.className === "DiceCitiesRequestHarbourBonus"
-    ) {
-        const roll = outcome as IDiceCitiesDiceRollOutcome;
-        const total = roll.roll2 ? roll.roll1 + roll.roll2 : roll.roll1;
-        const dicePart = roll.roll2 ? ` (${roll.roll1}+${roll.roll2})` : "";
-        const reroll = command.className === "DiceCitiesRequestRadioTowerReroll";
-        const harbour = command.className === "DiceCitiesRequestHarbourBonus";
-
-        // moneyChanges is a live Map keyed by userId: the roller's own net plus
-        // every coin a café/restaurant/stadium moved between players this roll.
-        const changes = roll.moneyChanges instanceof Map ? roll.moneyChanges : new Map<string, number>();
-        const affectedIds = [...changes.entries()].filter(([, v]) => v !== 0).map(([id]) => id);
-        const detail = coinChangeDetail(changes, state, theme);
-
-        // The Harbour's +2 lands on the dice that were already thrown, so its
-        // event tells the whole story: what came up, and what it became.
-        const tookHarbourBonus = harbour && (command as unknown as { addBonus?: boolean }).addBonus === true;
-        const title = tookHarbourBonus
-            ? `${name} rolled ${total}${dicePart}, ${theme.cards[DiceCitiesCardIds.HARBOUR].title} +${HARBOUR_BONUS} → ${total + HARBOUR_BONUS}`
-            : `${name} ${reroll ? "re-rolled" : "rolled"} ${total}${dicePart}`;
-
-        return [
-            {
-                ...base,
-                type: reroll ? "dc_reroll" : "dc_roll",
-                glyph: tookHarbourBonus ? "⚓" : "🎲",
-                title,
-                detail,
-                affectedIds,
-            },
-        ];
-    }
-
-    // ── Harbour built: a Docks landmark, but never part of the win race. ───────
-    if (command.className === "DiceCitiesRequestUnlockHarbour") {
-        return [
-            {
-                ...base,
-                type: "dc_harbour",
-                glyph: "⚓",
-                title: `${name} built the ${theme.cards[DiceCitiesCardIds.HARBOUR].title}`,
-                detail: `+${HARBOUR_BONUS} on a ${HARBOUR_MIN_ROLL} or better`,
-            },
-        ];
-    }
-
-    // ── Landmark unlocked: progress toward the four-landmark win. ───────────────
-    const landmarkCardId = LANDMARK_BY_COMMAND[command.className];
-    if (landmarkCardId) {
-        const card = theme.cards[landmarkCardId];
-        const roller = playerByUserId(state, command.senderId);
-        const built = roller ? landmarkCount(roller) : 0;
-        const won = built >= LANDMARKS.length;
-        return [
-            {
-                ...base,
-                type: "dc_landmark",
-                glyph: won ? "🏆" : "🏛️",
-                title: won
-                    ? `${name} built the ${card.title} — all four ${theme.words.landmarks}!`
-                    : `${name} unlocked the ${card.title}`,
-                detail: won ? "winner!" : `${built}/${LANDMARKS.length} ${theme.words.landmarks}`,
-            },
-        ];
-    }
-
-    // ── Establishment bought. ───────────────────────────────────────────────────
-    if (command.className === "DiceCitiesRequestCardPurchase") {
-        const cardId = (command as unknown as { cardId: string }).cardId;
-        const card = theme.cards[cardId];
-        if (!card) return [];
-        return [
-            {
-                ...base,
-                type: "dc_buy",
-                glyph: "🏬",
-                title: `${name} bought a ${card.title}`,
-                detail: `${card.cost}🪙`,
-            },
-        ];
-    }
-
-    // ── TV Station: coins stolen from a chosen opponent, mid-roll. ─────────────
-    // Unlike the café/restaurant steals folded into the roll's own moneyChanges,
-    // this is a separate follow-up command - so it needs its own event, and
-    // only once the steal has actually happened (the outcome carries no
-    // stolenFromId while the selection is still outstanding).
-    if (command.className === "DiceCitiesRequestTvStationSelection") {
-        const tv = outcome as IDiceCitiesTvStationOutcome;
-        if (!tv.stolenFromId) return [];
-        const victim = playerByUserId(state, tv.stolenFromId);
-        return [
-            {
-                ...base,
-                type: "dc_tvsteal",
-                glyph: "📺",
-                title: `${name} used the ${theme.cards[DiceCitiesCardIds.TV_STATION].title} to steal from ${victim?.username ?? "an opponent"}`,
-                detail: `${tv.stolenAmount ?? 0}🪙`,
-                affectedIds: [command.senderId, tv.stolenFromId],
-            },
-        ];
-    }
-
-    // ── Business Center: a card swapped for one of an opponent's. ──────────────
-    // Either selection command can be the one that completes the trade
-    // (whichever side picks last), so both are checked here the same way -
-    // only the one carrying the finished swap's fields produces an event.
-    if (
-        command.className === "DiceCitiesRequestBusinessCenterOwnSelection" ||
-        command.className === "DiceCitiesRequestBusinessCenterOpponentSelection"
-    ) {
-        const bc = outcome as IDiceCitiesBusinessCenterOutcome;
-        if (!bc.tradedWithId || !bc.gaveCardId || !bc.receivedCardId) return [];
-        const gave = theme.cards[bc.gaveCardId];
-        const received = theme.cards[bc.receivedCardId];
-        if (!gave || !received) return [];
-        const opponent = playerByUserId(state, bc.tradedWithId);
-        return [
-            {
-                ...base,
-                type: "dc_bctrade",
-                glyph: "🔄",
-                title: `${name} used the ${theme.cards[DiceCitiesCardIds.BUSINESS_CENTER].title} to steal ${opponent?.username ?? "an opponent"}'s ${received.title}`,
-                detail: `gave a ${gave.title} for it`,
-                affectedIds: [command.senderId, bc.tradedWithId],
-            },
-        ];
-    }
-
-    // Passes, and closing a purchase's hold, don't earn their own recap row.
-    return [];
+    return eventsByCommand({ ...step, theme: diceCitiesTheme(step.nextState?.theme) }, BY_COMMAND);
 }
 
 // Deliberately app-voiced rather than themed: `summarize` is handed the events

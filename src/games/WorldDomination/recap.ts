@@ -1,8 +1,10 @@
 import type { IRecapAdapter, IGameEvent, IRecapSummary, IRecapTip } from "@/utils/games/recap";
 import type { ITurnSnapshot } from "@/utils/games/replay";
+import { eventsByCommand, recapStep, type RecapStep } from "@/utils/games/recapEvents";
 import type { IGameCommand, ICommandOutcome } from "@/utils/apiModels/GameLogic";
 import type { IWorldDominationSpecificGameStateResponse, IWorldDominationPlayerStateResponse } from "./apiModels";
 import { TERRITORIES, CONTINENTS, CONTINENT_ORDER } from "./board";
+import { pluralize } from "@/utils/ui/text";
 
 type WDState = IWorldDominationSpecificGameStateResponse;
 
@@ -30,14 +32,6 @@ interface IWDConquestMeta {
 }
 type WDEvent = IGameEvent & IWDConquestMeta;
 
-// Get continent bonus for a territory
-function getContinentBonus(territoryId: number): number {
-	const territory = TERRITORIES[territoryId];
-	if (!territory) return 0;
-	const continent = CONTINENTS[territory.continentId];
-	return continent?.bonus ?? 0;
-}
-
 // The response labels territory owners by their stable userId; resolve one to a
 // display name through the playerStates the same snapshot carries.
 function usernameForId(state: WDState | undefined, userId: string | null | undefined): string | undefined {
@@ -57,199 +51,153 @@ function countOwnedInContinent(state: WDState | undefined, userId: string, conti
 	return count;
 }
 
-// Turns one replayed World Domination command into zero or more recap events.
-// Focus on the meaningful beats: deployments, attacks (battles), card cashing, and fortifies.
-function toEvents(
-	prev: ITurnSnapshot,
-	next: ITurnSnapshot,
-	command: IGameCommand,
-	_outcome: ICommandOutcome
-): IGameEvent[] {
-	const prevState = prev.specificGameState as WDState;
-	const nextState = next.specificGameState as WDState;
-	const name = command.senderUsername;
-	const base = {
-		id: command.id,
-		commandId: command.id,
-		timestamp: command.timestamp,
-		actorId: command.senderId,
-		actorUsername: name,
+type WDStep = RecapStep<WDState>;
+
+/** "1 army" / "3 armies". */
+const armies = (n: number) => pluralize(n, "army", "armies");
+
+// Armies deployed (includes setup placements and reinforcements).
+function deployEvents({ prevState, nextState, command, name, base }: WDStep): IGameEvent[] {
+	const deployData = command as unknown as { territoryId: number; armies: number };
+	const prevArmies = prevState.territories?.[deployData.territoryId]?.armies ?? 0;
+	const newArmies = nextState.territories?.[deployData.territoryId]?.armies ?? 0;
+	const deployed = newArmies - prevArmies;
+	if (deployed <= 0) return [];
+	return [{
+		...base,
+		type: "wd_deploy",
+		glyph: "◆",
+		title: `${name} deployed ${armies(deployed)}`,
+		detail: `${territoryName(deployData.territoryId)} now has ${newArmies}`,
+	}];
+}
+
+// Card set cashed in for armies bonus.
+function cashInEvents({ nextState, command, name, base }: WDStep): IGameEvent[] {
+	const cardData = command as unknown as { cardSetBonus: number };
+	const me = playerByUserId(nextState, command.senderId);
+	return [{
+		...base,
+		type: "wd_cards",
+		glyph: "🃏",
+		title: `${name} cashed in a card set`,
+		detail: me ? `+${cardData.cardSetBonus} armies · ${pluralize(me.cardCount, "card")} left` : `+${cardData.cardSetBonus} armies`,
+	}];
+}
+
+// Battle / attack.
+function attackEvents({ prevState, nextState, command, name, base }: WDStep): IGameEvent[] {
+	const attackData = command as unknown as { fromTerritoryId: number; toTerritoryId: number; attackingDice: number };
+	const lastBattle = nextState.lastBattle;
+	if (!lastBattle) return [];
+	// The defender must be read from the *pre*-attack snapshot: on a
+	// conquest the command hands the territory's owner field to the
+	// attacker, so reading it from nextState would silently name the
+	// attacker as their own defender.
+	const defender = prevState.territories?.[attackData.toTerritoryId]?.owner;
+	const defenderName = usernameForId(prevState, defender) ?? usernameForId(nextState, defender);
+	const conquered = lastBattle.conquered;
+	const fromName = territoryName(attackData.fromTerritoryId);
+	const toName = territoryName(attackData.toTerritoryId);
+	// Named explicitly rather than "you" — the recap is read by every
+	// player, not just the attacker, so "you" would misname whoever's
+	// actually viewing it.
+	const detail = `${fromName} → ${toName} · ${name} lost ${lastBattle.attackerLosses ?? 0}, ${defenderName ?? "defender"} lost ${lastBattle.defenderLosses ?? 0}`;
+	const eliminatedName = usernameForId(nextState, lastBattle.defenderEliminated) ?? usernameForId(prevState, lastBattle.defenderEliminated);
+	const eliminated = lastBattle.defenderEliminated ? " and eliminated " + (eliminatedName ?? "a player") : "";
+	const event: WDEvent = {
+		...base,
+		// A conquering attack gets its own type (mirrors dc_roll/dc_reroll
+		// in DiceCities/recap.ts) so summarize and postProcess can key off
+		// it directly instead of sniffing the title text.
+		type: conquered ? "wd_conquest" : "wd_battle",
+		glyph: conquered ? "⚔️" : "🗡️",
+		title: conquered ? `${name} conquered ${toName}${eliminated}` : `${name} attacked ${toName} from ${fromName}`,
+		detail,
+		affectedIds: defender ? [defender] : undefined,
 	};
-
-	const events: IGameEvent[] = [];
-
-	switch (command.className) {
-		case "WorldDominationDeployArmies": {
-			// Armies deployed (includes setup placements and reinforcements)
-			const deployData = command as unknown as { territoryId: number; armies: number };
-			const territory = TERRITORIES[deployData.territoryId];
-			const prevArmies = prevState.territories?.[deployData.territoryId]?.armies ?? 0;
-			const newArmies = nextState.territories?.[deployData.territoryId]?.armies ?? 0;
-			const deployed = newArmies - prevArmies;
-
-			if (deployed > 0) {
-				events.push({
-					...base,
-					type: "wd_deploy",
-					glyph: "◆",
-					title: `${name} deployed ${deployed} armie${deployed === 1 ? "" : "s"}`,
-					detail: `${territory?.name ?? `Territory ${deployData.territoryId}`} now has ${newArmies}`,
-				});
-			}
-			break;
-		}
-
-		case "WorldDominationCashInCards": {
-			// Card set cashed in for armies bonus
-			const cardData = command as unknown as { cardSetBonus: number };
-			const me = playerByUserId(nextState, command.senderId);
-			events.push({
-				...base,
-				type: "wd_cards",
-				glyph: "🃏",
-				title: `${name} cashed in a card set`,
-				detail: me ? `+${cardData.cardSetBonus} armies · ${me.cardCount} card${me.cardCount === 1 ? "" : "s"} left` : `+${cardData.cardSetBonus} armies`,
-			});
-			break;
-		}
-
-		case "WorldDominationAttack": {
-			// Battle / attack
-			const attackData = command as unknown as {
-				fromTerritoryId: number;
-				toTerritoryId: number;
-				attackingDice: number;
-			};
-			// The defender must be read from the *pre*-attack snapshot: on a
-			// conquest the command hands the territory's owner field to the
-			// attacker, so reading it from nextState would silently name the
-			// attacker as their own defender.
-			const defender = prevState.territories?.[attackData.toTerritoryId]?.owner;
-				const defenderName = usernameForId(prevState, defender) ?? usernameForId(nextState, defender);
-			const lastBattle = nextState.lastBattle;
-
-			if (lastBattle) {
-				const attacker = lastBattle.attackerDice?.length ?? 0;
-				const defenderDice = lastBattle.defenderDice?.length ?? 0;
-				const attackerLosses = lastBattle.attackerLosses ?? 0;
-				const defenderLosses = lastBattle.defenderLosses ?? 0;
-				const conquered = lastBattle.conquered;
-
-				const fromName = territoryName(attackData.fromTerritoryId);
-				const toName = territoryName(attackData.toTerritoryId);
-
-				// Named explicitly rather than "you" — the recap is read by every
-				// player, not just the attacker, so "you" would misname whoever's
-				// actually viewing it.
-				let detail = `${fromName} → ${toName} · ${name} lost ${attackerLosses}, ${defenderName ?? "defender"} lost ${defenderLosses}`;
-
-				const defenderUserId = defender ?? undefined;
-				const eliminatedName = usernameForId(nextState, lastBattle.defenderEliminated)
-					?? usernameForId(prevState, lastBattle.defenderEliminated);
-
-				const event: WDEvent = {
-					...base,
-					// A conquering attack gets its own type (mirrors dc_roll/dc_reroll
-					// in DiceCities/recap.ts) so summarize and postProcess can key off
-					// it directly instead of sniffing the title text.
-					type: conquered ? "wd_conquest" : "wd_battle",
-					glyph: conquered ? "⚔️" : "🗡️",
-					title: conquered
-						? `${name} conquered ${toName}${lastBattle.defenderEliminated ? " and eliminated " + (eliminatedName ?? "a player") : ""}`
-						: `${name} attacked ${toName} from ${fromName}`,
-					detail,
-					affectedIds: defenderUserId ? [defenderUserId] : undefined,
-				};
-				// Tagged only on a conquest, so postProcess can recognise the occupy
-				// command that must immediately follow it (the game blocks every
-				// other command until that occupation resolves) and merge the two.
-				if (conquered) {
-					event.conquestTerritoryId = attackData.toTerritoryId;
-					event.conquestEliminated = eliminatedName ?? null;
-				}
-				events.push(event);
-			}
-			break;
-		}
-
-		case "WorldDominationOccupyTerritory": {
-			// The command itself only carries the army count moved in — the
-			// territory being occupied lives in pendingOccupation, which the
-			// command clears on execution, so it has to be read from the
-			// *pre*-command snapshot, not from the command or the post-state.
-			const occupyData = command as unknown as { armies: number };
-			const territoryId = prevState.pendingOccupation?.toTerritoryId;
-
-			const event: WDEvent = {
-				...base,
-				type: "wd_occupy",
-				glyph: "🚩",
-				title: `${name} occupied ${territoryId !== undefined ? territoryName(territoryId) : "a territory"}`,
-				detail: `${occupyData.armies} armie${occupyData.armies === 1 ? "" : "s"} moved in`,
-			};
-			event.conquestTerritoryId = territoryId;
-			events.push(event);
-			break;
-		}
-
-		case "WorldDominationFortify": {
-			// Territory fortify (moving armies between own territories)
-			const fortifyData = command as unknown as { fromTerritoryId: number; toTerritoryId: number; armies: number };
-			const fromTerritory = TERRITORIES[fortifyData.fromTerritoryId];
-			const toTerritory = TERRITORIES[fortifyData.toTerritoryId];
-
-			events.push({
-				...base,
-				type: "wd_fortify",
-				glyph: "🛡️",
-				title: `${name} fortified ${toTerritory?.name ?? `Territory ${fortifyData.toTerritoryId}`}`,
-				detail: `${fortifyData.armies} armie${fortifyData.armies === 1 ? "" : "s"} from ${fromTerritory?.name ?? `Territory ${fortifyData.fromTerritoryId}`}`,
-			});
-			break;
-		}
-
-		case "WorldDominationSkipFortify": {
-			// A plain end turn is plumbing, not a recap event. The visible card
-			// draw it can trigger is added from the state delta below.
-			break;
-		}
-
-		case "WorldDominationEndAttackPhase": {
-			// End attack phase (implicit pass)
-			// This is less interesting for recap, so we'll skip it
-			break;
-		}
-
-		default:
-			break;
+	// Tagged only on a conquest, so postProcess can recognise the occupy
+	// command that must immediately follow it (the game blocks every
+	// other command until that occupation resolves) and merge the two.
+	if (conquered) {
+		event.conquestTerritoryId = attackData.toTerritoryId;
+		event.conquestEliminated = eliminatedName ?? null;
 	}
+	return [event];
+}
 
-	// Ending a turn is normally just plumbing and earns no recap row. A player
-	// who conquered this turn does receive a card, though, which is a result the
-	// table can see in their public hand count and is worth carrying into the
-	// recap (and therefore the turn notification). The card is drawn when the
-	// hold a fortify or a skipped fortify opens is closed (docs/undo.md §5), so
-	// it is WorldDominationEndTurn that carries it — and, for a game recorded
-	// before the hold, the fortify and the otherwise-silent Skip Fortify
-	// command that ended the turn themselves. A fortify taken back never drew
-	// one: the shared recap engine drops it and its undo together.
+// The command itself only carries the army count moved in — the
+// territory being occupied lives in pendingOccupation, which the
+// command clears on execution, so it has to be read from the
+// *pre*-command snapshot, not from the command or the post-state.
+function occupyEvents({ prevState, command, name, base }: WDStep): IGameEvent[] {
+	const occupyData = command as unknown as { armies: number };
+	const territoryId = prevState.pendingOccupation?.toTerritoryId;
+	const event: WDEvent = {
+		...base,
+		type: "wd_occupy",
+		glyph: "🚩",
+		title: `${name} occupied ${territoryId !== undefined ? territoryName(territoryId) : "a territory"}`,
+		detail: `${armies(occupyData.armies)} moved in`,
+	};
+	event.conquestTerritoryId = territoryId;
+	return [event];
+}
+
+// Territory fortify (moving armies between own territories).
+function fortifyEvents({ command, name, base }: WDStep): IGameEvent[] {
+	const fortifyData = command as unknown as { fromTerritoryId: number; toTerritoryId: number; armies: number };
+	return [{
+		...base,
+		type: "wd_fortify",
+		glyph: "🛡️",
+		title: `${name} fortified ${territoryName(fortifyData.toTerritoryId)}`,
+		detail: `${armies(fortifyData.armies)} from ${territoryName(fortifyData.fromTerritoryId)}`,
+	}];
+}
+
+// Ending the attack phase, skipping a fortify and a plain end turn are
+// plumbing, not recap events: the card draw a turn's end can bring is
+// added from the state delta (`drawEvents`).
+const BY_COMMAND: Readonly<Record<string, (step: WDStep) => IGameEvent[]>> = {
+	WorldDominationDeployArmies: deployEvents,
+	WorldDominationCashInCards: cashInEvents,
+	WorldDominationAttack: attackEvents,
+	WorldDominationOccupyTerritory: occupyEvents,
+	WorldDominationFortify: fortifyEvents,
+};
+
+// The commands that close a turn, and so can draw a card: the hold a fortify
+// or a skipped fortify opens is closed by WorldDominationEndTurn
+// (docs/undo.md §5), and a game recorded before the hold drew it on the
+// fortify or the otherwise-silent Skip Fortify itself.
+const ENDS_TURN = new Set(["WorldDominationEndTurn", "WorldDominationFortify", "WorldDominationSkipFortify"]);
+
+// Ending a turn is normally just plumbing and earns no recap row. A player
+// who conquered this turn does receive a card, though, which is a result the
+// table can see in their public hand count and is worth carrying into the
+// recap (and therefore the turn notification). A fortify taken back never
+// drew one: the shared recap engine drops it and its undo together.
+function drawEvents({ prevState, nextState, command, name, base }: WDStep): IGameEvent[] {
+	if (!ENDS_TURN.has(command.className)) return [];
 	const cardsBefore = playerByUserId(prevState, command.senderId)?.cardCount ?? 0;
 	const cardsAfter = playerByUserId(nextState, command.senderId)?.cardCount ?? 0;
-	const endsTurn = command.className === "WorldDominationEndTurn"
-		|| command.className === "WorldDominationFortify"
-		|| command.className === "WorldDominationSkipFortify";
-	if (endsTurn && cardsAfter > cardsBefore) {
-		events.push({
-			...base,
-			id: `${command.id}:draw`,
-			type: "wd_draw",
-			glyph: "🃏",
-			title: `${name} drew a World Domination card`,
-			detail: `${cardsAfter} card${cardsAfter === 1 ? "" : "s"} in hand`,
-		});
-	}
+	if (cardsAfter <= cardsBefore) return [];
+	return [{
+		...base,
+		id: `${command.id}:draw`,
+		type: "wd_draw",
+		glyph: "🃏",
+		title: `${name} drew a World Domination card`,
+		detail: `${pluralize(cardsAfter, "card")} in hand`,
+	}];
+}
 
-	return events;
+// Turns one replayed World Domination command into zero or more recap events.
+// Focus on the meaningful beats: deployments, attacks (battles), card cashing, and fortifies.
+function toEvents(prev: ITurnSnapshot, next: ITurnSnapshot, command: IGameCommand, outcome: ICommandOutcome): IGameEvent[] {
+	const step = recapStep<WDState>(prev, next, command, outcome);
+	return [...eventsByCommand(step, BY_COMMAND), ...drawEvents(step)];
 }
 
 // A conquest and its occupation are one logical action split across two
@@ -326,9 +274,6 @@ function tip(liveState: unknown, forUserId: string): IRecapTip | null {
 	const state = liveState as WDState | undefined;
 	const me = playerByUserId(state, forUserId);
 	if (!me) return null;
-
-	// Count territories owned
-	const myTerritories = state?.territories?.filter((t) => t.owner === me.userId).length ?? 0;
 
 	// Check if we're close to a continent bonus
 	let closestContinent: { id: string; needed: number; bonus: number } | null = null;

@@ -1,5 +1,6 @@
 import type { IRecapAdapter, IGameEvent, IRecapSummary, IRecapTip } from "@/utils/games/recap";
 import type { ITurnSnapshot } from "@/utils/games/replay";
+import { eventBase, eventsByCommand, recapStep, type RecapStep } from "@/utils/games/recapEvents";
 import type { IGameCommand, ICommandOutcome } from "@/utils/apiModels/GameLogic";
 import type { ISACSpecificGameStateResponse, ISACPlayerStateResponse } from "@/games/SettlementsAndCities/apiModels";
 import type { SAC_Resource, ISACRollChange } from "@/games/SettlementsAndCities/board";
@@ -7,6 +8,7 @@ import { NO_RESOURCES } from "@/games/SettlementsAndCities/board";
 import { sacAmountsText, sacRollChangeLabel, sacRollChangeParts } from "@/games/SettlementsAndCities/ui";
 import type { SACAcceptTrade } from "@/games/SettlementsAndCities/SettlementsAndCitiesLogic";
 import { playerByUserId } from "@/games/SettlementsAndCities/SettlementsAndCitiesModels";
+import { pluralize } from "@/utils/ui/text";
 
 type SACState = ISACSpecificGameStateResponse;
 
@@ -42,11 +44,8 @@ function bonusChangeEvent(
         : undefined;
     const isRoad = key === "longestRoadOwner";
     return {
+        ...eventBase(command),
         id: `${command.id}-${key}`,
-        commandId: command.id,
-        timestamp: command.timestamp,
-        actorId: command.senderId,
-        actorUsername: command.senderUsername,
         type: isRoad ? "sac_longest_road" : "sac_largest_army",
         glyph: isRoad ? "🛣️" : "⚔️",
         title: `${command.senderUsername} claimed ${isRoad ? "the Longest Road" : "the Largest Army"}`,
@@ -55,202 +54,146 @@ function bonusChangeEvent(
     };
 }
 
+type SACStep = RecapStep<SACState>;
+
+/** A player's name off whichever snapshot still lists them, or "someone". */
+const usernameIn = ({ prevState, nextState }: SACStep, userId: string) =>
+    playerByUserId(nextState, userId)?.username ?? playerByUserId(prevState, userId)?.username ?? "someone";
+
+function rollEvents(step: SACStep): IGameEvent[] {
+    const { nextState, command, name, base } = step;
+    // The dice command itself always carries what it actually rolled and
+    // paid out, so read from there first — falling back to state only for
+    // a roll replayed before these fields existed on the command. State
+    // usually agrees, but not always: an end turn later in the replay
+    // clears state's lastRoll / lastRollChanges, whether the player tapped
+    // it or the roll left them nothing to do and the game sent it for them
+    // (sacFinishTurn) — the command's own copy doesn't move.
+    const diceCommand = command as unknown as { recordedRoll1?: number; recordedRoll2?: number; rollChanges?: ISACRollChange[] };
+    const roll = diceCommand.recordedRoll1 !== undefined && diceCommand.recordedRoll2 !== undefined
+        ? diceCommand.recordedRoll1 + diceCommand.recordedRoll2
+        : nextState.lastRoll ?? 0;
+    // The roll recorded what it moved, so the recap names it rather than
+    // inferring "somebody gained something" from hand sizes: every reader
+    // sees the same line, which is why nobody is "You" here — the board's
+    // version of this line is the one that says that.
+    const changes = diceCommand.rollChanges ?? nextState.lastRollChanges;
+    const parts = sacRollChangeParts(changes, (userId) => usernameIn(step, userId));
+    const affectedIds = (changes ?? []).filter((c) => sacRollChangeLabel(c) !== "").map((c) => c.userId);
+    if (roll === 7) {
+        return [{ ...base, type: "sac_roll_seven", glyph: "🎲", title: `${name} rolled a 7`, detail: ["robber stirs", ...parts].join(" · "), affectedIds }];
+    }
+    return [{
+        ...base,
+        type: "sac_roll",
+        glyph: "🎲",
+        title: `${name} rolled a ${roll}`,
+        // A roll with nothing recorded against it (a game older than
+        // the field) says nothing rather than claiming it paid nobody.
+        detail: parts.length ? parts.join(", ") : changes ? "no one collected" : undefined,
+        affectedIds,
+    }];
+}
+
+function robberEvents({ nextState, command, name, base }: SACStep): IGameEvent[] {
+    const victimId = (command as unknown as { stealFromUserId: string | null }).stealFromUserId;
+    const victim = victimId ? playerByUserId(nextState, victimId) : undefined;
+    return [{
+        ...base,
+        type: "sac_robber",
+        glyph: "🥷",
+        title: victim ? `${name} moved the robber and stole a card` : `${name} moved the robber`,
+        detail: victim ? `from ${victim.username}` : undefined,
+        affectedIds: victimId ? [victimId] : undefined,
+    }];
+}
+
+/** A build, with the builder's VP after it. */
+const buildEvents = (type: string, glyph: string, did: string) => ({ nextState, command, name, base }: SACStep): IGameEvent[] => {
+    const me = playerByUserId(nextState, command.senderId);
+    return [{ ...base, type, glyph, title: `${name} ${did}`, detail: me ? `${me.visibleVP} VP` : undefined }];
+};
+
+/** A row that says only what was done. */
+const plainEvents = (type: string, glyph: string, did: string) => ({ name, base }: SACStep): IGameEvent[] => [{ ...base, type, glyph, title: `${name} ${did}` }];
+
+function knightEvents({ nextState, command, name, base }: SACStep): IGameEvent[] {
+    const me = playerByUserId(nextState, command.senderId);
+    return [{
+        ...base,
+        type: "sac_knight",
+        glyph: "⚔️",
+        title: `${name} played a Knight`,
+        detail: me ? `${pluralize(me.knightsPlayed, "knight")} played` : undefined,
+    }];
+}
+
+function monopolyEvents({ prevState, nextState, command, name, base }: SACStep): IGameEvent[] {
+    const resource = (command as unknown as { resource: SAC_Resource }).resource;
+    // Everyone whose stock of that resource fell was robbed by the monopoly.
+    const affectedIds = Object.values(nextState.playerStates)
+        .filter((p) => p.userId !== command.senderId)
+        // Monopoly's only effect is moving that one resource, so a
+        // drop in a player's total hand size is exactly a player who
+        // handed some over — no need for the composition, which is
+        // only sent for the viewer anyway.
+        .filter((p) => resourceDelta(prevState, nextState, p.userId) < 0)
+        .map((p) => p.userId);
+    return [{
+        ...base,
+        type: "sac_monopoly",
+        glyph: "🎩",
+        title: `${name} played Monopoly on ${resource}`,
+        detail: affectedIds.length ? "swept the table" : undefined,
+        affectedIds,
+    }];
+}
+
+// A trade between players is the social beat the feed is for, so
+// unlike a maritime trade it earns a row — read off the command,
+// since the offer it settled is already gone from the state.
+// Posting or withdrawing an offer doesn't: nothing changed hands.
+function tradeEvents(step: SACStep): IGameEvent[] {
+    const { command, name, base } = step;
+    const settled = (command as unknown as SACAcceptTrade).settled;
+    if (!settled) return [];
+    return [{
+        ...base,
+        type: "sac_trade",
+        glyph: "🤝",
+        title: `${name} traded with ${usernameIn(step, settled.proposerId)}`,
+        detail: `gave ${sacAmountsText(settled.want)} for ${sacAmountsText(settled.give)}`,
+        affectedIds: [settled.proposerId],
+    }];
+}
+
+// Setup placements, road builds, maritime trades and end-turn are
+// intentionally silent — too granular to earn a recap row on their own.
+const BY_COMMAND: Readonly<Record<string, (step: SACStep) => IGameEvent[]>> = {
+    SACRollDice: rollEvents,
+    SACMoveRobber: robberEvents,
+    SACBuildSettlement: buildEvents("sac_settlement", "🏠", "built a settlement"),
+    SACBuildCity: buildEvents("sac_city", "🏙️", "upgraded to a city"),
+    SACBuyDevCard: plainEvents("sac_devcard", "🃏", "bought a development card"),
+    SACPlayKnight: knightEvents,
+    SACPlayRoadBuilding: plainEvents("sac_progress", "🛣️", "played Road Building"),
+    SACPlayYearOfPlenty: plainEvents("sac_progress", "🌾", "played Year of Plenty"),
+    SACPlayMonopoly: monopolyEvents,
+    SACAcceptTrade: tradeEvents,
+};
+
 // Turns one replayed Settlements & Cities command into zero or more recap events.
 // Since the viewer's window spans every opponent's full turn, we surface only the
 // meaningful beats — rolls, the robber, builds, dev cards, and bonus handovers —
 // and skip the low-signal chatter (roads, maritime trades, end-turn).
-function toEvents(
-    prev: ITurnSnapshot,
-    next: ITurnSnapshot,
-    command: IGameCommand,
-    _outcome: ICommandOutcome
-): IGameEvent[] {
-    const prevState = prev.specificGameState as SACState;
-    const nextState = next.specificGameState as SACState;
-    const name = command.senderUsername;
-    const base = {
-        id: command.id,
-        commandId: command.id,
-        timestamp: command.timestamp,
-        actorId: command.senderId,
-        actorUsername: name,
-    };
-
-    const events: IGameEvent[] = [];
-
-    switch (command.className) {
-        case "SACRollDice": {
-            // The dice command itself always carries what it actually rolled and
-            // paid out, so read from there first — falling back to state only for
-            // a roll replayed before these fields existed on the command. State
-            // usually agrees, but not always: an end turn later in the replay
-            // clears state's lastRoll / lastRollChanges, whether the player tapped
-            // it or the roll left them nothing to do and the game sent it for them
-            // (sacFinishTurn) — the command's own copy doesn't move.
-            const diceCommand = command as unknown as {
-                recordedRoll1?: number;
-                recordedRoll2?: number;
-                rollChanges?: ISACRollChange[];
-            };
-            const roll = diceCommand.recordedRoll1 !== undefined && diceCommand.recordedRoll2 !== undefined
-                ? diceCommand.recordedRoll1 + diceCommand.recordedRoll2
-                : nextState.lastRoll ?? 0;
-            // The roll recorded what it moved, so the recap names it rather than
-            // inferring "somebody gained something" from hand sizes: every reader
-            // sees the same line, which is why nobody is "You" here — the board's
-            // version of this line is the one that says that.
-            const changes = diceCommand.rollChanges ?? nextState.lastRollChanges;
-            const parts = sacRollChangeParts(changes, (userId) =>
-                playerByUserId(nextState, userId)?.username
-                ?? playerByUserId(prevState, userId)?.username
-                ?? "someone");
-            const touched = (changes ?? []).filter((c) => sacRollChangeLabel(c) !== "").map((c) => c.userId);
-            if (roll === 7) {
-                events.push({
-                    ...base,
-                    type: "sac_roll_seven",
-                    glyph: "🎲",
-                    title: `${name} rolled a 7`,
-                    detail: ["robber stirs", ...parts].join(" · "),
-                    affectedIds: touched,
-                });
-            } else {
-                events.push({
-                    ...base,
-                    type: "sac_roll",
-                    glyph: "🎲",
-                    title: `${name} rolled a ${roll}`,
-                    // A roll with nothing recorded against it (a game older than
-                    // the field) says nothing rather than claiming it paid nobody.
-                    detail: parts.length ? parts.join(", ") : changes ? "no one collected" : undefined,
-                    affectedIds: touched,
-                });
-            }
-            break;
-        }
-
-        case "SACMoveRobber": {
-            const victimId = (command as unknown as { stealFromUserId: string | null }).stealFromUserId;
-            const victim = victimId ? playerByUserId(nextState, victimId) : undefined;
-            events.push({
-                ...base,
-                type: "sac_robber",
-                glyph: "🥷",
-                title: victim ? `${name} moved the robber and stole a card` : `${name} moved the robber`,
-                detail: victim ? `from ${victim.username}` : undefined,
-                affectedIds: victimId ? [victimId] : undefined,
-            });
-            break;
-        }
-
-        case "SACBuildSettlement": {
-            const me = playerByUserId(nextState, command.senderId);
-            events.push({
-                ...base,
-                type: "sac_settlement",
-                glyph: "🏠",
-                title: `${name} built a settlement`,
-                detail: me ? `${me.visibleVP} VP` : undefined,
-            });
-            break;
-        }
-
-        case "SACBuildCity": {
-            const me = playerByUserId(nextState, command.senderId);
-            events.push({
-                ...base,
-                type: "sac_city",
-                glyph: "🏙️",
-                title: `${name} upgraded to a city`,
-                detail: me ? `${me.visibleVP} VP` : undefined,
-            });
-            break;
-        }
-
-        case "SACBuyDevCard": {
-            events.push({ ...base, type: "sac_devcard", glyph: "🃏", title: `${name} bought a development card` });
-            break;
-        }
-
-        case "SACPlayKnight": {
-            const me = playerByUserId(nextState, command.senderId);
-            events.push({
-                ...base,
-                type: "sac_knight",
-                glyph: "⚔️",
-                title: `${name} played a Knight`,
-                detail: me ? `${me.knightsPlayed} knight${me.knightsPlayed === 1 ? "" : "s"} played` : undefined,
-            });
-            break;
-        }
-
-        case "SACPlayRoadBuilding": {
-            events.push({ ...base, type: "sac_progress", glyph: "🛣️", title: `${name} played Road Building` });
-            break;
-        }
-
-        case "SACPlayYearOfPlenty": {
-            events.push({ ...base, type: "sac_progress", glyph: "🌾", title: `${name} played Year of Plenty` });
-            break;
-        }
-
-        case "SACPlayMonopoly": {
-            const resource = (command as unknown as { resource: SAC_Resource }).resource;
-            // Everyone whose stock of that resource fell was robbed by the monopoly.
-            const affectedIds = Object.values(nextState.playerStates)
-                .filter((p) => p.userId !== command.senderId)
-                // Monopoly's only effect is moving that one resource, so a
-                // drop in a player's total hand size is exactly a player who
-                // handed some over — no need for the composition, which is
-                // only sent for the viewer anyway.
-                .filter((p) => resourceDelta(prevState, nextState, p.userId) < 0)
-                .map((p) => p.userId);
-            events.push({
-                ...base,
-                type: "sac_monopoly",
-                glyph: "🎩",
-                title: `${name} played Monopoly on ${resource}`,
-                detail: affectedIds.length ? "swept the table" : undefined,
-                affectedIds,
-            });
-            break;
-        }
-
-        case "SACAcceptTrade": {
-            // A trade between players is the social beat the feed is for, so
-            // unlike a maritime trade it earns a row — read off the command,
-            // since the offer it settled is already gone from the state.
-            // Posting or withdrawing an offer doesn't: nothing changed hands.
-            const settled = (command as unknown as SACAcceptTrade).settled;
-            if (!settled) break;
-            const proposerName = playerByUserId(nextState, settled.proposerId)?.username
-                ?? playerByUserId(prevState, settled.proposerId)?.username
-                ?? "someone";
-            events.push({
-                ...base,
-                type: "sac_trade",
-                glyph: "🤝",
-                title: `${name} traded with ${proposerName}`,
-                detail: `gave ${sacAmountsText(settled.want)} for ${sacAmountsText(settled.give)}`,
-                affectedIds: [settled.proposerId],
-            });
-            break;
-        }
-
-        // Setup placements, road builds, maritime trades and end-turn are
-        // intentionally silent — too granular to earn a recap row on their own.
-        default:
-            break;
-    }
-
+function toEvents(prev: ITurnSnapshot, next: ITurnSnapshot, command: IGameCommand, outcome: ICommandOutcome): IGameEvent[] {
+    const step = recapStep<SACState>(prev, next, command, outcome);
     // A longest-road / largest-army handover can ride on top of the command that
     // caused it (a road, a settlement, or a knight), so check independently.
-    const lr = bonusChangeEvent(prevState, nextState, command, "longestRoadOwner");
-    if (lr) events.push(lr);
-    const la = bonusChangeEvent(prevState, nextState, command, "largestArmyOwner");
-    if (la) events.push(la);
-
-    return events;
+    const bonuses = (["longestRoadOwner", "largestArmyOwner"] as const)
+        .map(key => bonusChangeEvent(step.prevState, step.nextState, command, key))
+        .filter((event): event is IGameEvent => event !== null);
+    return [...eventsByCommand(step, BY_COMMAND), ...bonuses];
 }
 
 function summarize(events: IGameEvent[], forUserId: string): IRecapSummary {
