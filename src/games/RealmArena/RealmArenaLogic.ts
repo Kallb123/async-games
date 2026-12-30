@@ -2305,6 +2305,28 @@ function blockFrom(data: IRealmArenaGameData, k: number, roll: Roll, turns: Enem
 }
 
 /**
+ * One action of a warband's turn, as `next` picks it — the next recorded one
+ * on a replay, or the planner's from its side's view live — applied. Undefined when there
+ * is none, or when it fails. The planner, and any rule an action it chose
+ * trips over, can't fail the player's End turn — or wedge the turn timer's,
+ * which runs it on every sweep — so a failure is logged and ends the step
+ * there. `applyAction` changes nothing until the action has been worked out,
+ * so the battle stands as the last one left it.
+ */
+function warbandStep(data: IRealmArenaGameData, owner: string, next: () => unknown, roll: Roll): Applied | undefined {
+    try {
+        const action = next();
+        if (action === undefined) return undefined;
+        const applied = applyAction(data, owner, action, roll);
+        if (!applied) console.warn(`Realm Arena game ${data.gameId}: ${owner}'s ${(action as Partial<Action>)?.kind} was refused, so its turn ends here`);
+        return applied;
+    } catch (error) {
+        console.error(`Realm Arena game ${data.gameId}: ${owner}'s turn threw, so it ends here`, error);
+        return undefined;
+    }
+}
+
+/**
  * Warband `k`'s turn (§29.4). It begins as a player's does (`startTurn`),
  * then it takes one action at a time through `applyAction` — the next
  * recorded one on a replay, otherwise the planner's choice from its side's
@@ -2339,37 +2361,19 @@ function warbandTurn(data: IRealmArenaGameData, moves: { recorded: readonly unkn
     // list, so a replay plays them back from `moves.recorded` and never asks.
     let swarming = !moves.recorded && battleOf(gs).fighters.some(fighter => fighter.owner === owner && isCombatant(fighter, gs) && isMinion(fighter, gs)) ? swarmMemo() : undefined;
     const hunt = gs.coop?.mission === "holdOut" ? gs.sightings?.[owner] ?? [] : undefined;
+    const plan = () => {
+        const view = viewOf(battleOf(gs), owner);
+        return swarming ? swarmAction(view, owner, hunt, swarming) : nextAction(view, owner, gs.roundsPlayed + 1, hunt, memo);
+    };
     while (!over()) {
         const step = turn.steps.length;
         if (!moves.recorded && (step === cap || Date.now() > deadline)) break;
-        let action: unknown, applied: Applied | undefined;
-        // The planner, and any rule an action it chose trips over, can't fail
-        // the player's End turn — or wedge the turn timer's, which runs it on
-        // every sweep. `applyAction` changes nothing until the action has
-        // been worked out, so the battle stands as the last one left it.
-        try {
-            const view = moves.recorded ? undefined : viewOf(battleOf(gs), owner);
-            action = view === undefined ? moves.recorded?.[step]
-                : swarming ? swarmAction(view, owner, hunt, swarming)
-                : nextAction(view, owner, gs.roundsPlayed + 1, hunt, memo);
-            if (action === undefined) {
-                // The swarm step is over: the planner's turn begins.
-                if (swarming) { swarming = undefined; continue; }
-                break;
-            }
-            applied = applyAction(data, owner, action, moves.roll);
-        } catch (error) {
-            console.error(`Realm Arena game ${data.gameId}: ${owner}'s turn threw, so it ends here`, error);
-            // A swarm step that fails ends there, and the planner still plays.
-            if (swarming) { swarming = undefined; continue; }
-            break;
-        }
-        if (!applied) {
-            console.warn(`Realm Arena game ${data.gameId}: ${owner}'s ${(action as Partial<Action>)?.kind} was refused, so its turn ends here`);
-            if (swarming) { swarming = undefined; continue; }
-            break;
-        }
-        turn.steps.push({ action: applied.action, events: applied.events, told: applied.told, after: boardOf(gs) });
+        const recorded = moves.recorded;
+        const applied = warbandStep(data, owner, recorded ? () => recorded[step] : plan, moves.roll);
+        if (applied) turn.steps.push({ action: applied.action, events: applied.events, told: applied.told, after: boardOf(gs) });
+        // With nothing more to do, or a step that failed, the swarm step is over and the planner's turn begins; the planner's ends the turn.
+        else if (swarming) swarming = undefined;
+        else break;
     }
     if (!over()) {
         const ended = applyEndTurn(data, owner, [], nestsOnly);
@@ -2393,6 +2397,53 @@ function warbandBlock(data: IRealmArenaGameData, moves: WarbandMoves): EnemyTurn
         turns.push(warbandTurn(data, { recorded: moves.recorded && (moves.recorded[turns.length] ?? []), roll: moves.roll }, k));
     }
     return turns;
+}
+
+/**
+ * The warband turn after `from`'s, outside a block, into `enemy`: played here,
+ * or — `deferred`, for a warband with someone standing — made due, which is
+ * true, and the hand-off stops there for the warband's own command.
+ */
+function warbandAfter(data: IRealmArenaGameData, from: string, moves: WarbandMoves, deferred: boolean, enemy: EnemyTurn[]): boolean {
+    const gs = data.specificGameState;
+    const k = deferred ? warbandDue(gs) : undefined;
+    if (k !== undefined && warbandFights(gs, k)) {
+        gs.warbandDue = { warband: k, from };
+        return true;
+    }
+    // Played here: live, a nest-only warband's empty turn needs no planning.
+    enemy.push(...warbandTurns(data, { recorded: deferred ? [] : moves.recorded?.[0], roll: moves.roll }));
+    return false;
+}
+
+/**
+ * The warbands' block after the last player to go (`seat`), into `enemy`:
+ * played whole, or — `deferred` — up to the first warband with someone
+ * standing, which is made due: true, and the hand-off stops there.
+ */
+function blockAfter(data: IRealmArenaGameData, seat: string, moves: WarbandMoves, deferred: boolean, enemy: EnemyTurn[]): boolean {
+    if (!deferred) {
+        enemy.push(...warbandBlock(data, moves));
+        return false;
+    }
+    const k = blockFrom(data, 0, moves.roll, enemy);
+    if (k === undefined) return false;
+    data.specificGameState.warbandDue = { warband: k, from: seat };
+    return true;
+}
+
+/**
+ * The round turning over as the turn passes back round the table (§13.8): the
+ * nests produce and the Shrine's burning ticks, where nests produce the enemy
+ * (realm-arena-hold-out.md §5), or else a wave lands. `begin` begins a turn.
+ */
+function turnRound(data: IRealmArenaGameData, version: number, begin: (owner: string) => void) {
+    const gs = data.specificGameState;
+    gs.roundsPlayed += 1;
+    if (!nestsProduce(gs.coop?.mission, gs)) return landWave(data, version);
+    if (!battleIsOver(gs)) beginRound(data);
+    // The Shrine has no turn of its own: what burns it ticks as each round begins (realm-arena-hold-out.md §5.2).
+    if (shrineOf(gs) && !battleIsOver(gs)) begin(SHRINE_OWNER);
 }
 
 /**
@@ -2425,15 +2476,7 @@ function handOff(data: IRealmArenaGameData, from: string, moves: WarbandMoves, v
     const order = data.gameState.turnOrder;
     const blocks = gs.coop?.teamBlocks === true;
     const enemy: EnemyTurn[] = [];
-    if (!resumed && !blocks && !battleIsOver(gs)) {
-        const k = deferred ? warbandDue(gs) : undefined;
-        if (k !== undefined && warbandFights(gs, k)) {
-            gs.warbandDue = { warband: k, from };
-            return { enemy, started: [] };
-        }
-        // Played here: live, a nest-only warband's empty turn needs no planning.
-        enemy.push(...warbandTurns(data, { recorded: deferred ? [] : moves.recorded?.[0], roll: moves.roll }));
-    }
+    if (!resumed && !blocks && !battleIsOver(gs) && warbandAfter(data, from, moves, deferred, enemy)) return { enemy, started: [] };
     const started: BattleEvent[] = [];
     // In fog, what each player was told of it all, line by line (§27.2).
     const startedTold: Told | undefined = gs.fog ? Object.fromEntries(order.map(viewer => [viewer, []])) : undefined;
@@ -2452,24 +2495,12 @@ function handOff(data: IRealmArenaGameData, from: string, moves: WarbandMoves, v
         // their turn or was burned out at the start of it, and the next seat
         // is then worked out again: a warband may have wiped a squad out.
         if (blocks && wraps() && !battleIsOver(gs) && !blockPlayed) {
-            if (!deferred) enemy.push(...warbandBlock(data, moves));
-            else {
-                const k = blockFrom(data, 0, moves.roll, enemy);
-                if (k !== undefined) {
-                    gs.warbandDue = { warband: k, from: seat };
-                    return { enemy, started, startedTold };
-                }
-            }
+            if (blockAfter(data, seat, moves, deferred, enemy)) return { enemy, started, startedTold };
             next = nextSeat(data, seat);
         }
         blockPlayed = false;
         if (wraps()) {
-            gs.roundsPlayed += 1;
-            if (nestsProduce(gs.coop?.mission, gs)) {
-                if (!battleIsOver(gs)) beginRound(data);
-                // The Shrine has no turn of its own: what burns it ticks as each round begins (realm-arena-hold-out.md §5.2).
-                if (shrineOf(gs) && !battleIsOver(gs)) begin(SHRINE_OWNER);
-            } else landWave(data, version);
+            turnRound(data, version, begin);
             // A wave that left a wiped-out squad a choice to make gives it its turn back (§39.4).
             if (gs.rallyOwed) next = nextSeat(data, seat);
         }
