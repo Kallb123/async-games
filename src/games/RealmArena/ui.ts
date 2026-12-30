@@ -879,6 +879,153 @@ function firstMoveOf(events: readonly ToldEvent[]): number {
 /** The roll a shot or a strike was decided by, as a line leads with it: nothing for an event a review told without it. */
 const rollOf = (event: ToldEvent): { roll?: number } => "roll" in event && typeof event.roll === "number" ? { roll: event.roll } : {};
 
+/** How `eventLines` names the characters and things in a line, for one viewer. */
+interface LineNames {
+    /** A character, as a line names it mid-sentence: "your Knight", "Bob's Archer". */
+    name: (id: number) => string;
+    /** The same, leading a sentence. */
+    Name: (id: number) => string;
+    /** Whose a thing is, led by the owner's name: "Alice's Mage's". */
+    Owner: (id: number) => string;
+    rules: ReturnType<typeof rulesetOf>;
+    viewerId: string;
+    nameFor: (userId: string) => string;
+}
+
+/** The line each kind of event is told in, for whoever reads it. */
+type LineTeller = { [K in ToldEvent["kind"]]: (names: LineNames, event: ToldEvent & { kind: K }) => LineDraft };
+
+/** Who a blast caught, as a line's title has it: "nobody hit", or their names. */
+const hitList = (names: readonly string[]) => names.length === 0 ? "nobody hit" : names.join(", ");
+
+/** "for 3 each", after the names of everyone a blast hit for the same: nothing when it hit nobody, did no damage, or did each their own. */
+const forEach = (event: { targets: readonly number[]; damage: number; damages?: unknown }) =>
+    event.targets.length > 0 && event.damage > 0 && !event.damages ? ` for ${event.damage} each` : "";
+
+function shotLine({ name, Name, rules }: LineNames, event: Extract<ToldEvent, { kind: "shot" }>): LineDraft {
+    const missed = event.result === "miss";
+    const title = missed ? "Miss" : `${event.result === "hit" ? "Hit" : "Graze"} for ${event.damage}`;
+    const how = event.reaction ? " on overwatch" : event.via ? `'s ${rules.ABILITIES[event.via]!.name}` : "";
+    const who = `${Name(event.fighter)}${how}`;
+    const verb = missed ? "missed" : event.result === "hit" ? "hit" : "grazed";
+    const flanked = event.flanked ? `, ${FLANKED_WORD.toLowerCase()}` : "";
+    return {
+        icon: "🎯",
+        title,
+        sub: `${who} at ${name(event.target)} · ${event.chance}% to hit`,
+        ...rollOf(event),
+        sentence: `${who} ${verb} ${name(event.target)}${missed ? "" : ` for ${event.damage}${flanked}`}`,
+    };
+}
+
+function struckLine({ name, Name, rules }: LineNames, event: Extract<ToldEvent, { kind: "struck" }>): LineDraft {
+    if (event.via) {
+        const title = `${rules.ABILITIES[event.via]!.name}: ${name(event.target)} took ${event.damage}`;
+        return { icon: ABILITY_MARK, title, sentence: `${Name(event.fighter)}'s ${rules.ABILITIES[event.via]!.name} hit ${name(event.target)} for ${event.damage}` };
+    }
+    // Under the balance rules a strike rolls, like a shot: a miss is told as one, with the odds and the roll.
+    const title = event.missed ? "Miss" : `${Name(event.fighter)} struck ${name(event.target)} for ${event.damage}`;
+    const sentence = event.missed ? `${Name(event.fighter)} struck at ${name(event.target)} and missed` : title;
+    const odds = event.chance === undefined ? undefined : `${event.chance}% to hit`;
+    const sub = [event.reaction ? "On guard" : undefined, odds].filter(Boolean).join(" · ") || undefined;
+    return {
+        icon: "⚔️", title, sub,
+        ...rollOf(event),
+        sentence: event.reaction ? `${sentence} on guard` : sentence,
+    };
+}
+
+function areaLine({ name, Owner, rules }: LineNames, event: Extract<ToldEvent, { kind: "fireball" | "iceBall" | "bile" | "dynamite" }>): LineDraft {
+    const names = event.targets.map(name);
+    const { name: ability } = rules.ABILITIES[event.kind]!;
+    return {
+        icon: AREA_BLAST[event.kind].icon,
+        title: `${ability}: ${hitList(names)}`,
+        sub: event.damages ? event.targets.map(id => `${name(id)}: ${areaDamage(event, id)} damage`).join(" · ") : `${event.damage} damage each`,
+        sentence: `${Owner(event.fighter)} ${ability.toLowerCase()} hit ${caught(names)}${forEach(event)}`,
+    };
+}
+
+function healedLine({ name, Name, rules }: LineNames, event: Extract<ToldEvent, { kind: "healed" }>): LineDraft {
+    const amount = event.hp > 0 ? ` for ${event.hp}` : "";
+    const purified = event.via === "purify";
+    const verb = purified ? "purified" : "healed";
+    const itself = event.fighter === event.target;
+    const whom = itself ? "itself" : name(event.target);
+    if (event.via === "draught") {
+        const drink = itself ? "drank a healing draught" : `gave ${whom} a healing draught`;
+        return { mark: ITEM_ART.healingDraught, sub: rules.ITEMS.healingDraught.name, title: `${Name(event.target)} ${verb}${amount}`, sentence: `${Name(event.fighter)} ${drink}${amount}` };
+    }
+    return {
+        icon: "✚", ...(purified ? { sub: rules.ABILITIES.purify.name } : {}),
+        title: `${Name(event.target)} ${verb}${amount}`,
+        sentence: `${Name(event.fighter)} ${verb} ${whom}${amount}`,
+    };
+}
+
+function thrownLine({ name, Name, Owner, rules }: LineNames, event: Extract<ToldEvent, { kind: "thrown" }>): LineDraft {
+    if (event.item === "smokePot") return { mark: ITEM_ART.smokePot, title: `${Name(event.fighter)} threw a smoke pot` };
+    const { name: item } = rules.ITEMS[event.item];
+    const names = event.targets.map(name);
+    const verb = event.targets.length > 0 && event.damage === 0 ? "caught" : "hit";
+    return {
+        mark: ITEM_ART[event.item],
+        title: `${item}: ${hitList(names)}`,
+        ...(event.damage > 0 ? { sub: `${event.damage} damage each` } : {}),
+        sentence: `${Owner(event.fighter)} ${item.toLowerCase()} ${verb} ${caught(names)}${forEach(event)}`,
+    };
+}
+
+function burstLine({ name, Name, rules }: LineNames, event: Extract<ToldEvent, { kind: "demolished" | "burst" }>): LineDraft {
+    const names = event.targets.map(name);
+    const bursting = event.kind === "burst";
+    const burst = `burst${bursting && event.downed ? " as it fell" : ""}`;
+    const any = event.targets.length > 0;
+    return {
+        icon: "💥",
+        title: `${bursting ? `${Name(event.fighter)} ${burst}` : rules.ABILITIES.demolish.name}: ${hitList(names)}`,
+        ...(any ? { sub: `${event.damage} damage each` } : {}),
+        sentence: `${Name(event.fighter)} ${bursting ? burst : `used ${rules.ABILITIES.demolish.name}`} and hit ${caught(names)}${any ? ` for ${event.damage} each` : ""}`,
+    };
+}
+
+function movedLine({ Name, rules }: LineNames, event: Extract<ToldEvent, { kind: "moved" }>): LineDraft {
+    const how = event.via ? `moved with ${rules.ABILITIES[event.via]!.name}` : event.sneaking ? "sneaked" : "moved";
+    return { icon: "👣", title: `${Name(event.fighter)} ${how}` };
+}
+
+function burnedLine({ Name, rules }: LineNames, event: Extract<ToldEvent, { kind: "burned" }>): LineDraft {
+    const title = event.effect ? `${Name(event.fighter)} took ${event.damage} damage from ${rules.EFFECTS[event.effect]!.name}` : `${Name(event.fighter)} burned for ${event.damage}`;
+    return { mark: EFFECT_ART[event.effect ?? "burning"], title };
+}
+
+const LINES: LineTeller = {
+    ability: ({ Name, rules }, event) => ({ icon: "✦", title: `${Name(event.fighter)} used ${rules.ABILITIES[event.ability]!.name}`, ...(event.fizzled ? { sub: "No room to stand it" } : {}) }),
+    hatched: ({ Name }, event) => ({ icon: HATCH_MARK, title: `${Name(event.fighter)} hatched a Skitterling`, sub: "It acts from its owner's next turn" }),
+    moved: movedLine,
+    shot: shotLine,
+    struck: struckLine,
+    fireball: areaLine,
+    iceBall: areaLine,
+    bile: areaLine,
+    dynamite: areaLine,
+    downed: ({ Name }, event) => ({ icon: "✕", title: `${Name(event.fighter)} is down` }),
+    healed: healedLine,
+    thrown: thrownLine,
+    blasted: (_, event) => ({ icon: "💥", title: `${capitalise(pluralize(event.squares.length, "square"))} of low cover blasted away`, sub: "Open ground now" }),
+    demolished: burstLine,
+    burst: burstLine,
+    marked: ({ name, Name, rules }, event) => ({ icon: "◎", title: `${Name(event.fighter)} used ${rules.ABILITIES.huntersMark.name} on ${name(event.target)}` }),
+    raised: ({ name, Name }, event) => ({ icon: "✚", title: `${Name(event.target)} is back up at ${event.hp} HP`, sentence: `${Name(event.fighter)} raised ${name(event.target)} to ${event.hp} HP` }),
+    hunkered: ({ Name }, event) => ({ mark: EFFECT_ART.hunkered, title: `${Name(event.fighter)} hunkered down` }),
+    shieldWall: ({ Name }, event) => ({ mark: EFFECT_ART.shieldWall, title: `${Name(event.fighter)} raised a shield wall` }),
+    watching: ({ Name }, event) => ({ icon: "👁", title: `${Name(event.fighter)} is on watch`, sub: `${event.banked} AP banked` }),
+    spotted: ({ name, Name }, event) => ({ icon: "👁", title: `${Name(event.fighter)} found ${name(event.by)} in its way`, sub: "Out of sight until then · went round" }),
+    effect: ({ Name, rules }, event) => ({ mark: EFFECT_ART[event.effect], title: `${Name(event.fighter)} is ${event.change === "cleared" ? "no longer " : ""}${rules.EFFECTS[event.effect]!.state}` }),
+    burned: burnedLine,
+    scored: ({ viewerId, nameFor }, event) => ({ icon: "★", title: `${event.player === viewerId ? "You" : nameFor(event.player)} scored ${event.points}`, sub: capitalise(SCORED_FOR[event.reason]) }),
+};
+
 /**
  * What an action did, in order, in the viewer's words (§17.3 PR 7). A move
  * broken up by the reactions it set off is told once. `fighters` names
@@ -888,120 +1035,15 @@ const rollOf = (event: ToldEvent): { roll?: number } => "roll" in event && typeo
  * without a shot's roll, as well as an action's own.
  */
 export function eventLines(events: readonly ToldEvent[], fighters: readonly Fighter[], viewerId: string, nameFor: (userId: string) => string, context?: RulesContext): EventLine[] {
-    const { ABILITIES, EFFECTS, ITEMS } = rulesetOf(context);
     const name = (id: number) => whoseName(fighters, id, viewerId, nameFor, context);
     const Name = (id: number) => capitalise(name(id));
-    /** Whose a thing is, led by the owner's name: "Alice's Mage's". */
-    const Owner = (id: number) => possessive(Name(id));
+    const names: LineNames = { name, Name, Owner: id => possessive(Name(id)), rules: rulesetOf(context), viewerId, nameFor };
     const firstMove = firstMoveOf(events);
-    const draft = (event: ToldEvent, index: number): LineDraft[] => {
-        switch (event.kind) {
-            case "ability": return [{ icon: "✦", title: `${Name(event.fighter)} used ${ABILITIES[event.ability]!.name}`, ...(event.fizzled ? { sub: "No room to stand it" } : {}) }];
-            case "hatched": return [{ icon: HATCH_MARK, title: `${Name(event.fighter)} hatched a Skitterling`, sub: "It acts from its owner's next turn" }];
-            case "moved":
-                return index === firstMove ? [{ icon: "👣", title: `${Name(event.fighter)} ${event.via ? `moved with ${ABILITIES[event.via]!.name}` : event.sneaking ? "sneaked" : "moved"}` }] : [];
-            case "shot": {
-                const title = event.result === "miss" ? "Miss" : `${event.result === "hit" ? "Hit" : "Graze"} for ${event.damage}`;
-                const who = `${Name(event.fighter)}${event.reaction ? " on overwatch" : event.via ? `'s ${ABILITIES[event.via]!.name}` : ""}`;
-                const verb = event.result === "miss" ? "missed" : event.result === "hit" ? "hit" : "grazed";
-                return [{
-                    icon: "🎯",
-                    title,
-                    sub: `${who} at ${name(event.target)} · ${event.chance}% to hit`,
-                    ...rollOf(event),
-                    sentence: `${who} ${verb} ${name(event.target)}${event.result === "miss" ? "" : ` for ${event.damage}${event.flanked ? `, ${FLANKED_WORD.toLowerCase()}` : ""}`}`,
-                }];
-            }
-            case "struck": {
-                if (event.via) {
-                    const title = `${ABILITIES[event.via]!.name}: ${name(event.target)} took ${event.damage}`;
-                    return [{ icon: ABILITY_MARK, title, sentence: `${Name(event.fighter)}'s ${ABILITIES[event.via]!.name} hit ${name(event.target)} for ${event.damage}` }];
-                }
-                // Under the balance rules a strike rolls, like a shot: a miss is told as one, with the odds and the roll.
-                const title = event.missed ? "Miss" : `${Name(event.fighter)} struck ${name(event.target)} for ${event.damage}`;
-                const sentence = event.missed ? `${Name(event.fighter)} struck at ${name(event.target)} and missed` : title;
-                const odds = event.chance === undefined ? undefined : `${event.chance}% to hit`;
-                const sub = [event.reaction ? "On guard" : undefined, odds].filter(Boolean).join(" · ") || undefined;
-                return [{
-                    icon: "⚔️", title, sub,
-                    ...rollOf(event),
-                    sentence: event.reaction ? `${sentence} on guard` : sentence,
-                }];
-            }
-            case "fireball":
-            case "iceBall":
-            case "bile":
-            case "dynamite": {
-                const names = event.targets.map(name);
-                const { name: ability } = ABILITIES[event.kind]!;
-                return [{
-                    icon: AREA_BLAST[event.kind].icon,
-                    title: `${ability}: ${event.targets.length === 0 ? "nobody hit" : names.join(", ")}`,
-                    sub: event.damages ? event.targets.map(id => `${name(id)}: ${areaDamage(event, id)} damage`).join(" · ") : `${event.damage} damage each`,
-                    sentence: `${Owner(event.fighter)} ${ability.toLowerCase()} hit ${caught(names)}${event.targets.length > 0 && event.damage > 0 && !event.damages ? ` for ${event.damage} each` : ""}`,
-                }];
-            }
-            case "downed":
-                return [{ icon: "✕", title: `${Name(event.fighter)} is down` }];
-            case "healed": {
-                const amount = event.hp > 0 ? ` for ${event.hp}` : "";
-                const title = `${Name(event.target)} ${event.via === "purify" ? "purified" : "healed"}${amount}`;
-                const itself = event.fighter === event.target;
-                const whom = itself ? "itself" : name(event.target);
-                const sentence = event.via === "draught" ? `${Name(event.fighter)} ${itself ? "drank a healing draught" : `gave ${whom} a healing draught`}${amount}`
-                    : `${Name(event.fighter)} ${event.via === "purify" ? "purified" : "healed"} ${whom}${amount}`;
-                return [{
-                    ...(event.via === "draught" ? { mark: ITEM_ART.healingDraught, sub: ITEMS.healingDraught.name }
-                        : { icon: "✚", ...(event.via === "purify" ? { sub: ABILITIES.purify.name } : {}) }),
-                    title,
-                    sentence,
-                }];
-            }
-            case "thrown": {
-                const { name: item } = ITEMS[event.item];
-                if (event.item === "smokePot") return [{ mark: ITEM_ART.smokePot, title: `${Name(event.fighter)} threw a smoke pot` }];
-                const names = event.targets.map(name);
-                return [{
-                    mark: ITEM_ART[event.item],
-                    title: `${item}: ${event.targets.length === 0 ? "nobody hit" : names.join(", ")}`,
-                    ...(event.damage > 0 ? { sub: `${event.damage} damage each` } : {}),
-                    sentence: `${Owner(event.fighter)} ${item.toLowerCase()} ${event.targets.length > 0 && event.damage === 0 ? "caught" : "hit"} ${caught(names)}${event.targets.length > 0 && event.damage > 0 && !event.damages ? ` for ${event.damage} each` : ""}`,
-                }];
-            }
-            case "blasted":
-                return [{ icon: "💥", title: `${capitalise(pluralize(event.squares.length, "square"))} of low cover blasted away`, sub: "Open ground now" }];
-            case "demolished":
-            case "burst": {
-                const names = event.targets.map(name);
-                const burst = `burst${event.kind === "burst" && event.downed ? " as it fell" : ""}`;
-                return [{
-                    icon: "💥",
-                    title: `${event.kind === "burst" ? `${Name(event.fighter)} ${burst}` : ABILITIES.demolish.name}: ${event.targets.length === 0 ? "nobody hit" : names.join(", ")}`,
-                    ...(event.targets.length > 0 ? { sub: `${event.damage} damage each` } : {}),
-                    sentence: `${Name(event.fighter)} ${event.kind === "burst" ? burst : `used ${ABILITIES.demolish.name}`} and hit ${caught(names)}${event.targets.length > 0 ? ` for ${event.damage} each` : ""}`,
-                }];
-            }
-            case "marked":
-                return [{ icon: "◎", title: `${Name(event.fighter)} used ${ABILITIES.huntersMark.name} on ${name(event.target)}` }];
-            case "raised":
-                return [{ icon: "✚", title: `${Name(event.target)} is back up at ${event.hp} HP`, sentence: `${Name(event.fighter)} raised ${name(event.target)} to ${event.hp} HP` }];
-            case "hunkered":
-                return [{ mark: EFFECT_ART.hunkered, title: `${Name(event.fighter)} hunkered down` }];
-            case "shieldWall":
-                return [{ mark: EFFECT_ART.shieldWall, title: `${Name(event.fighter)} raised a shield wall` }];
-            case "watching":
-                return [{ icon: "👁", title: `${Name(event.fighter)} is on watch`, sub: `${event.banked} AP banked` }];
-            case "spotted":
-                return [{ icon: "👁", title: `${Name(event.fighter)} found ${name(event.by)} in its way`, sub: "Out of sight until then · went round" }];
-            case "effect":
-                return [{ mark: EFFECT_ART[event.effect], title: `${Name(event.fighter)} is ${event.change === "cleared" ? "no longer " : ""}${EFFECTS[event.effect]!.state}` }];
-            case "burned":
-                return [{ mark: EFFECT_ART[event.effect ?? "burning"], title: event.effect ? `${Name(event.fighter)} took ${event.damage} damage from ${EFFECTS[event.effect]!.name}` : `${Name(event.fighter)} burned for ${event.damage}` }];
-            case "scored":
-                return [{ icon: "★", title: `${event.player === viewerId ? "You" : nameFor(event.player)} scored ${event.points}`, sub: capitalise(SCORED_FOR[event.reason]) }];
-        }
-    };
-    return events.flatMap((event, index) => draft(event, index).map((line): EventLine => ({ ...line, sentence: line.sentence ?? line.title, event: index })));
+    return events.flatMap((event, index): EventLine[] => {
+        if (event.kind === "moved" && index !== firstMove) return [];
+        const line = (LINES[event.kind] as (names: LineNames, event: ToldEvent) => LineDraft)(names, event);
+        return [{ ...line, sentence: line.sentence ?? line.title, event: index }];
+    });
 }
 
 // ─── Battle visuals (§26) ───────────────────────────────────────────────────
@@ -1441,35 +1483,32 @@ function shotLabel(event: Extract<ToldEvent, { kind: "shot" }>): { label?: strin
     return event.flanked ? { label: FLANKED_WORD } : {};
 }
 
-/** Each thing an action did, timed at `pace`, before its text is laned or any of it is shortened to fit. */
-function timeline(field: Battlefield, events: readonly ToldEvent[], before: readonly Fighter[], after: readonly Fighter[], options: BattleCueOptions, pace: Pace): BattleCue[] {
-    const { ABILITIES, EFFECTS, ITEMS } = rulesetOf(options);
-    const { still = false } = options;
-    const as = new Map(before.map(fighter => [fighter.id, fighter]));
-    const afterAs = new Map(after.map(fighter => [fighter.id, fighter]));
+/** How each kind of event is played, given the timeline so far, the event and where it stands in the action. */
+type CueTeller = { [K in ToldEvent["kind"]]?: (timeline: Timeline, event: ToldEvent & { kind: K }, index: number) => void };
+
+/** The later of two moments, either of which may not have come yet. */
+const laterOf = (a: number | null, b: number | null) => a === null ? b : b === null ? a : Math.max(a, b);
+
+/**
+ * The state `timeline` keeps as it walks an action's events: where everyone
+ * stands so far, what landed when, and the cues told. Each event kind is told
+ * by its own entry in `TELL`, through the helpers here.
+ */
+class Timeline {
+    readonly cues: BattleCue[] = [];
+    readonly rules: ReturnType<typeof rulesetOf>;
+    readonly still: boolean;
+    readonly as: Map<number, Fighter>;
+    private readonly afterAs: Map<number, Fighter>;
     /** When each character's last walk so far ends: a character downed on the way is on its square only from then. */
-    const walked = new Map<number, number>();
-    const at = new Map(before.map(fighter => [fighter.id, fighter.square]));
-    const cues: BattleCue[] = [];
-    /** How long a missile is in the air from a character to a square: not at all, for a player who sees none. */
-    const flightOf = (fighter: number, to: Square | undefined, missile: Missile) => {
-        const from = at.get(fighter);
-        return still || from === undefined || to === undefined ? 0 : flightMs(field, missile, from, to);
-    };
+    readonly walked = new Map<number, number>();
+    readonly at: Map<number, Square>;
     /** The latest text on each character: where an effect's name goes under the number that came with it. */
-    const latest = new Map<number, TextCue>();
+    readonly latest = new Map<number, TextCue>();
     /** When the last thing landed. */
-    let landed: number | null = null;
+    landed: number | null = null;
     /** Who the last fireball or flask came down on, and when: a flask that only stuns names its effect there. */
-    let landing: { start: number; targets: readonly number[] } | null = null;
-    /**
-     * When the next thing lands, `lead` after it sets off: no sooner than the
-     * last one landed, and far enough after it to be seen on its own.
-     */
-    const beat = (lead = 0, step = pace.cueStepMs) => {
-        landed = landed === null ? lead : landed + Math.max(step, lead);
-        return landed;
-    };
+    landing: { start: number; targets: readonly number[] } | null = null;
     /**
      * A warband's minions move together and strike one after another, quickly
      * (§4.5): a plain move straight after a plain move by someone else starts
@@ -1478,260 +1517,325 @@ function timeline(field: Battlefield, events: readonly ToldEvent[], before: read
      * squeezes to. Decided from the events alone, so an action by one character
      * — a move and its reactions, a Slash and Dash — plays as it always did.
      */
-    let swarm: { before: number | null; end: number | null } | null = null;
-    let lastStriker: number | undefined;
+    private swarm: { before: number | null; end: number | null } | null = null;
+    private lastStriker: number | undefined;
+    /** Where the last shot struck: a Bouncing Arrow's bounce flies on from there. */
+    shotAt: Square | undefined;
+    /** When a run of blows that land together — a Leap's landing, a Shove's collision — lands. */
+    together: { via: AbilityId; start: number } | null = null;
+
+    constructor(readonly field: Battlefield, readonly events: readonly ToldEvent[], before: readonly Fighter[], after: readonly Fighter[], readonly options: BattleCueOptions, readonly pace: Pace) {
+        this.rules = rulesetOf(options);
+        this.still = options.still ?? false;
+        this.as = new Map(before.map(fighter => [fighter.id, fighter]));
+        this.afterAs = new Map(after.map(fighter => [fighter.id, fighter]));
+        this.at = new Map(before.map(fighter => [fighter.id, fighter.square]));
+    }
+
+    /** How long a missile is in the air from one square to another: not at all, for a player who sees none. */
+    flightBetween(from: Square | undefined, to: Square | undefined, missile: Missile): number {
+        return this.still || from === undefined || to === undefined ? 0 : flightMs(this.field, missile, from, to);
+    }
+
+    /** How long a missile is in the air from a character to a square. */
+    flightOf(fighter: number, to: Square | undefined, missile: Missile): number {
+        return this.flightBetween(this.at.get(fighter), to, missile);
+    }
+
+    /**
+     * When the next thing lands, `lead` after it sets off: no sooner than the
+     * last one landed, and far enough after it to be seen on its own.
+     */
+    beat(lead = 0, step = this.pace.cueStepMs): number {
+        this.landed = this.landed === null ? lead : this.landed + Math.max(step, lead);
+        return this.landed;
+    }
+
     /** The step to the next strike by `striker`: the quick one when another minion struck just before. */
-    const strikeStep = (striker: number) => {
-        const fighter = as.get(striker);
-        const minion = fighter !== undefined && isMinion(fighter, options);
-        const quick = !still && minion && lastStriker !== undefined && lastStriker !== striker;
-        lastStriker = minion ? striker : undefined;
-        return quick ? Math.min(pace.cueStepMs, MIN_CUE_STEP_MS) : pace.cueStepMs;
-    };
-    const text = (fighter: number, when: number, value: string, tone: HitTone, extra: Pick<TextCue, "label" | "mark" | "hpChange" | "from"> = {}) => {
-        const square = at.get(fighter);
+    strikeStep(striker: number): number {
+        const fighter = this.as.get(striker);
+        const minion = fighter !== undefined && isMinion(fighter, this.options);
+        const quick = !this.still && minion && this.lastStriker !== undefined && this.lastStriker !== striker;
+        this.lastStriker = minion ? striker : undefined;
+        return quick ? Math.min(this.pace.cueStepMs, MIN_CUE_STEP_MS) : this.pace.cueStepMs;
+    }
+
+    text(fighter: number, when: number, value: string, tone: HitTone, extra: Pick<TextCue, "label" | "mark" | "hpChange" | "from"> = {}) {
+        const square = this.at.get(fighter);
         if (square === undefined) return;
-        const cue: TextCue = { kind: "text", fighter, square, value, tone, ...extra, start: when, length: pace.textMs };
-        cues.push(cue);
-        latest.set(fighter, cue);
-    };
+        const cue: TextCue = { kind: "text", fighter, square, value, tone, ...extra, start: when, length: this.pace.textMs };
+        this.cues.push(cue);
+        this.latest.set(fighter, cue);
+    }
+
+    /** A blow's damage over its target, landing at `when`, knocked from `from`. */
+    hit(target: number, when: number, damage: number, from: Square | undefined) {
+        this.text(target, when, minus(damage), "hit", { hpChange: -damage, from });
+    }
+
     /**
      * What a character is doing, over it — a stance, a watch, a reaction. Not
      * the latest text on it: it names no blow, so a fall never starts by it
      * and an effect never lands under it.
      */
-    const say = (fighter: number, when: number, value: string, mark?: EffectId) => {
-        const square = at.get(fighter);
-        if (square !== undefined) cues.push({ kind: "text", fighter, square, value, tone: "word", ...(mark ? { mark } : {}), start: when, length: pace.textMs });
-    };
+    say(fighter: number, when: number, value: string, mark?: EffectId) {
+        const square = this.at.get(fighter);
+        if (square !== undefined) this.cues.push({ kind: "text", fighter, square, value, tone: "word", ...(mark ? { mark } : {}), start: when, length: this.pace.textMs });
+    }
+
     /**
      * A character walking `path`, starting as the last thing landed: so a shot
      * told before it has landed first, and one told after it flies once it's
      * over, as the next thing to land.
      */
-    const walk = (fighter: number, path: readonly Square[], motion?: WalkMotion) => {
-        const walker = as.get(fighter) ?? afterAs.get(fighter);
+    walk(fighter: number, path: readonly Square[], motion?: WalkMotion) {
+        const walker = this.as.get(fighter) ?? this.afterAs.get(fighter);
         if (!walker || path.length < 2) return;
-        const start = landed ?? 0;
-        const steps = motion === "leap" ? LEAP_STEPS.base + LEAP_STEPS.perSquare * distance(field, path[0], path[path.length - 1])
-            : path.slice(1).reduce((total, square, i) => total + legWeight(field, path[i], square), 0) * (motion ? MOTION_PACE[motion] : 1);
-        const length = still ? 0 : Math.round(steps * pace.walkStepMs);
-        cues.push({ kind: "walk", fighter: walker, path, start, length, ...(motion ? { motion } : {}) });
+        const start = this.landed ?? 0;
+        const length = this.still ? 0 : Math.round(walkSteps(this.field, path, motion) * this.pace.walkStepMs);
+        this.cues.push({ kind: "walk", fighter: walker, path, start, length, ...(motion ? { motion } : {}) });
         // A walk that takes no time lands nothing: the next thing to land is the first.
-        if (length > 0) landed = start + length;
-        walked.set(fighter, start + length);
-    };
-    /** Something flying from a character to a square, in the `flight` that `flightOf` told, landing at `land`. */
-    const fly = (fighter: number, to: Square | undefined, missile: Missile, result: FlightCue["result"], land: number, flight: number, after = 0) =>
-        flyFrom(at.get(fighter), to, missile, result, land, flight, after);
-    /** The same from a square: a bounce flies on from where the arrow struck. */
-    const flyFrom = (from: Square | undefined, to: Square | undefined, missile: Missile, result: FlightCue["result"], land: number, flight: number, after = 0) => {
+        if (length > 0) this.landed = start + length;
+        this.walked.set(fighter, start + length);
+    }
+
+    /**
+     * A move's walk, together with the walk before it when the two are a
+     * swarm's plain moves by different characters: it starts where that one
+     * did, and what follows waits for the longer of them.
+     */
+    swarmWalk(event: Extract<ToldEvent, { kind: "moved" }>, index: number, motion: WalkMotion | undefined) {
+        const previous = this.events[index - 1];
+        const swarm = this.swarm;
+        const joins = swarm !== null && previous?.kind === "moved" && previous.fighter !== event.fighter && !previous.via && !event.via;
+        if (!joins) {
+            const own = { before: this.landed, end: null as number | null };
+            this.swarm = own;
+            this.walk(event.fighter, event.path, motion);
+            own.end = this.landed;
+            return;
+        }
+        this.landed = swarm.before;
+        this.walk(event.fighter, event.path, motion);
+        this.landed = laterOf(this.landed, swarm.end);
+        swarm.end = this.landed;
+    }
+
+    /** Something flying from a square to a square, taking `flight`, landing at `land`, and going on `after` it. */
+    fly(from: Square | undefined, to: Square | undefined, missile: Missile, result: FlightCue["result"], land: number, flight: number, after = 0) {
         if (from === undefined || to === undefined) return;
         // A flight is drawn by how far through it is, so even one that takes no time lasts a moment.
-        if (still) cues.push({ kind: "flight", missile, from, to, result, start: land, land: 1, length: 1 });
-        else cues.push({ kind: "flight", missile, from, to, result, start: land - flight, land: flight, length: flight + after });
-    };
-    /** A burst over `at` from `start`: the 3×3 round it at `radius` 1. */
-    const burst = (kind: BurstKind, at: Square | undefined, start: number, radius: 0 | 1 = 0) => {
-        if (at !== undefined) cues.push({ kind: "burst", burst: kind, at, radius, start, length: BURST_MS });
-    };
-    /** Where the last shot struck: a Bouncing Arrow's bounce flies on from there. */
-    let shotAt: Square | undefined;
-    /** When a run of blows that land together — a Leap's landing, a Shove's collision — lands. */
-    let together = null as { via: AbilityId; start: number } | null;
+        if (this.still) this.cues.push({ kind: "flight", missile, from, to, result, start: land, land: 1, length: 1 });
+        else this.cues.push({ kind: "flight", missile, from, to, result, start: land - flight, land: flight, length: flight + after });
+    }
 
+    /** A burst over `at` from `start`: the 3×3 round it at `radius` 1. */
+    burst(kind: BurstKind, at: Square | undefined, start: number, radius: 0 | 1 = 0) {
+        if (at !== undefined) this.cues.push({ kind: "burst", burst: kind, at, radius, start, length: BURST_MS });
+    }
+
+    /** A melee blow from `striker` across `square`, landing at `land`. */
+    slash(striker: number, square: Square | undefined, land: number) {
+        const from = this.at.get(striker);
+        if (square !== undefined && from !== undefined) this.cues.push({ kind: "slash", square, striker, from, start: land - SLASH_MS, length: 2 * SLASH_MS });
+    }
+
+    /** Everyone a blast caught, hit at once as it lands at `land`. */
+    caught(event: Extract<ToldEvent, { targets: readonly number[] }>, land: number, from: Square | undefined) {
+        this.landing = { start: land, targets: event.targets };
+        event.targets.forEach(target => this.hit(target, land, areaDamage(event, target), from));
+    }
+}
+
+/** How many walk steps a walk along `path` takes: a leap by how far it goes, anything else by its legs at its motion's pace. */
+function walkSteps(field: Battlefield, path: readonly Square[], motion?: WalkMotion): number {
+    if (motion === "leap") return LEAP_STEPS.base + LEAP_STEPS.perSquare * distance(field, path[0], path[path.length - 1]);
+    return path.slice(1).reduce((total, square, i) => total + legWeight(field, path[i], square), 0) * (motion ? MOTION_PACE[motion] : 1);
+}
+
+/** What a shot flies: the Mage's bolt, the Spitter's acid, an ability's own; anyone else who shoots has a bow. */
+function shotMissile(timeline: Timeline, event: Extract<ToldEvent, { kind: "shot" }>): Missile {
+    const shooter = timeline.as.get(event.fighter)?.character;
+    return (event.via && SHOT_VIA_MISSILE[event.via]) ?? (shooter && SHOT_MISSILE[artCharacterOf(shooter)]) ?? "arrow";
+}
+
+/** A Bouncing Arrow's bounce: it flies on from the first target, never missing (§34.6). */
+function tellBounce(t: Timeline, event: Extract<ToldEvent, { kind: "struck" }>) {
+    const to = t.at.get(event.target);
+    const flight = t.flightBetween(t.shotAt, to, "arrow");
+    const land = t.beat(flight);
+    t.fly(t.shotAt, to, "arrow", "hit", land, flight, SHOT_AFTER_MS);
+    t.hit(event.target, land, event.damage, t.shotAt);
+}
+
+/** Everyone a Leap lands beside, or a Shove's collision, is hit at once, as it comes down or stops. */
+function tellTogether(t: Timeline, event: Extract<ToldEvent, { kind: "struck" }>, via: "leap" | "shove", index: number) {
+    if (t.together?.via !== via) t.together = { via, start: t.beat() };
+    const { start } = t.together;
+    t.landed = Math.max(t.landed ?? 0, start);
+    // A collision throws up dust where the pushed one stopped: the first blow of it is on them.
+    const previous = t.events[index - 1];
+    if (via === "shove" && !(previous?.kind === "struck" && previous.via === "shove")) t.burst("slam", t.at.get(event.target), start);
+    t.hit(event.target, start, event.damage, t.at.get(event.fighter));
+}
+
+/** An effect put on: under the blow that brought it, with the blast that did, or on its own with its glow. */
+function tellEffectOn(t: Timeline, event: Extract<ToldEvent, { kind: "effect" }>, index: number) {
+    const cue = t.latest.get(event.fighter);
+    const { name } = t.rules.EFFECTS[event.effect]!;
+    if (cue && (cue.tone === "hit" || cue.tone === "graze") && !cue.label && !cue.mark) {
+        cue.label = name;
+        return;
+    }
+    if (t.landing?.targets.includes(event.fighter)) {
+        t.text(event.fighter, t.landing.start, name, "word");
+        return;
+    }
+    // A blessing on several at once — a Taunt, a Blessing — comes down on all of them together.
+    const previous = t.events[index - 1];
+    const together = previous?.kind === "effect" && previous.effect === event.effect && previous.change !== "cleared" && t.landed !== null;
+    const when = together ? t.landed! : t.beat();
+    t.text(event.fighter, when, name, "word");
+    const glow = BUFF_BURST[event.effect];
+    if (glow) t.burst(glow, t.at.get(event.fighter), when);
+}
+
+/** A fireball, an ice ball, bile or dynamite flying to its square and bursting over the 3×3 there, or a thrown flask doing the same over its own. */
+function tellThrow(t: Timeline, event: Extract<ToldEvent, { kind: "fireball" | "iceBall" | "bile" | "dynamite" | "thrown" }>) {
+    const item = event.kind === "thrown" ? event.item : null;
+    // A draught is never thrown: it's drunk, and told as a heal.
+    if (item === "healingDraught") return;
+    const blast = event.kind === "thrown" ? undefined : AREA_BLAST[event.kind];
+    const missile: Missile = item ?? blast!.missile;
+    const flight = t.flightOf(event.fighter, event.at, missile);
+    const land = t.beat(flight);
+    t.fly(t.at.get(event.fighter), event.at, missile, "landed", land, flight);
+    // A fireball or dynamite spreads over the 3×3, and so does a flask made to.
+    const radius = item && !(t.rules.ITEMS[item] as Item).area ? 0 : 1;
+    t.burst(item ? THROWN_BURST[item] : blast!.burst, event.at, land, radius);
+    t.landing = { start: land, targets: event.targets };
+    if (event.damage > 0) event.targets.forEach(target => t.hit(target, land, areaDamage(event, target), event.at));
+}
+
+/** How each kind of event an action told plays: what it draws, and when. A kind with no entry (a score, a mark) plays nothing. */
+const TELL: CueTeller = {
+    moved(t, event, index) {
+        const motion = event.via && MOTION_OF[event.via];
+        t.swarmWalk(event, index, motion);
+        const arrived = t.walked.get(event.fighter) ?? t.landed ?? 0;
+        // A Leap comes down in a cloud of dust, and everyone beside it is hit as it does (`struck`, `via`).
+        if (motion === "leap" && event.path.length > 1) {
+            t.burst("slam", event.path.at(-1), arrived, 1);
+            t.together = { via: "leap", start: arrived };
+        } else if (motion === "pushed") t.together = { via: "shove", start: arrived };
+        // A move told with no path went out of the viewer's sight (§27): lost there, not left where it was last seen.
+        const end = event.path.at(-1);
+        if (end !== undefined) t.at.set(event.fighter, end);
+        else t.at.delete(event.fighter);
+    },
+    spotted: (t, event) => t.text(event.fighter, t.beat(), "Spotted", "word"),
+    shot(t, event) {
+        const missile = shotMissile(t, event);
+        const to = t.at.get(event.target);
+        const from = t.at.get(event.fighter);
+        const flight = t.flightOf(event.fighter, to, missile);
+        const land = t.beat(flight, t.strikeStep(event.fighter));
+        t.shotAt = to;
+        // Thunder cracks where it strikes.
+        if (event.via === "thunder" && event.result !== "miss") t.burst("thunder", to, land);
+        // An overwatch shot says so as it's loosed, so the camera's pan to the watcher says why.
+        if (event.reaction) t.say(event.fighter, land - flight, OVERWATCH_WORD);
+        t.fly(from, to, missile, event.result, land, flight, SHOT_AFTER_MS);
+        const missed = event.result === "miss";
+        t.text(event.target, land, missed ? "Miss" : minus(event.damage), event.result, { hpChange: missed ? 0 : -event.damage, ...shotLabel(event), from });
+    },
+    struck(t, event, index) {
+        if (event.via === "bouncingArrow") return tellBounce(t, event);
+        if (event.via === "leap" || event.via === "shove") return tellTogether(t, event, event.via, index);
+        const land = t.beat(SLASH_MS, t.strikeStep(event.fighter));
+        if (event.reaction) t.say(event.fighter, land - SLASH_MS, GUARD_WORD);
+        t.slash(event.fighter, t.at.get(event.target), land);
+        const from = t.at.get(event.fighter);
+        if (event.missed) t.text(event.target, land, "Miss", "miss", { hpChange: 0, from });
+        else t.hit(event.target, land, event.damage, from);
+    },
+    burned: (t, event) => t.text(event.fighter, t.beat(), minus(event.damage), "hit", { mark: event.effect ?? "burning", hpChange: -event.damage }),
+    ability(t, event) {
+        const when = t.beat();
+        t.say(event.fighter, when, t.rules.ABILITIES[event.ability]!.name);
+        t.burst("aura", t.at.get(event.fighter), when);
+    },
+    hatched(t, event) {
+        // The hatchling is a fighter only once the action is over: it stands up where the burst shows.
+        const when = t.beat();
+        t.say(event.fighter, when, t.rules.ABILITIES.hatch!.name);
+        t.burst("aura", event.at, when);
+    },
+    hunkered: (t, event) => t.say(event.fighter, t.beat(), STANCE_WORD[event.kind], event.kind),
+    shieldWall: (t, event) => t.say(event.fighter, t.beat(), STANCE_WORD[event.kind], event.kind),
+    watching(t, event, index) {
+        // Every character a turn ends on watch is told at once, so they say so together.
+        const fighter = t.as.get(event.fighter);
+        const when = t.events[index - 1]?.kind === "watching" && t.landed !== null ? t.landed : t.beat();
+        if (fighter) t.say(event.fighter, when, shoots(fighter, t.options) ? OVERWATCH_WORD : ON_GUARD_WORD);
+    },
+    fireball: tellThrow,
+    iceBall: tellThrow,
+    bile: tellThrow,
+    dynamite: tellThrow,
+    thrown: tellThrow,
+    // A blow at the cover: everyone it caught is hit at once as it lands.
+    demolished(t, event) {
+        const land = t.beat(SLASH_MS);
+        t.slash(event.fighter, event.at, land);
+        t.caught(event, land, t.at.get(event.fighter));
+    },
+    // The Bloater's splash over the 3×3 round it.
+    burst(t, event) {
+        const land = t.beat(0, t.strikeStep(event.fighter));
+        const from = t.at.get(event.fighter);
+        t.burst("acid", from, land, 1);
+        t.caught(event, land, from);
+    },
+    blasted: (t, event) => {
+        t.cues.push({ kind: "scorch", squares: event.squares, start: (t.landing?.start ?? 0) + Math.round(BURST_MS * SCORCH_AT), length: Math.round(BURST_MS * (1 - SCORCH_AT)) });
+    },
+    healed: (t, event) => t.text(event.target, t.beat(), event.hp > 0 ? `+${event.hp}` : "Cured", "heal", { hpChange: event.hp }),
+    raised: (t, event) => t.text(event.target, t.beat(), `+${event.hp}`, "heal", { label: "Raised", hpChange: event.hp }),
+    downed(t, event) {
+        // It stands as it was until the blow that downed it lands, then fades.
+        const blow = t.latest.get(event.fighter);
+        const fighter = t.as.get(event.fighter);
+        const square = t.at.get(event.fighter);
+        const land = t.beat();
+        if (fighter && square !== undefined) t.cues.push({ kind: "fall", fighter: { ...fighter, square }, start: blow?.start ?? land, length: FALL_MS, arrives: t.walked.get(event.fighter) });
+        t.text(event.fighter, land, "Down", "word");
+    },
+    effect(t, event, index) {
+        if (event.change !== "cleared") return tellEffectOn(t, event, index);
+        const cue = t.latest.get(event.fighter);
+        if (cue?.tone === "heal" && !cue.label && cue.value !== "Cured") cue.label = "Cured";
+    },
+};
+
+/** Each thing an action did, timed at `pace`, before its text is laned or any of it is shortened to fit. */
+function timeline(field: Battlefield, events: readonly ToldEvent[], before: readonly Fighter[], after: readonly Fighter[], options: BattleCueOptions, pace: Pace): BattleCue[] {
+    const t = new Timeline(field, events, before, after, options, pace);
     /** Where eventLines tells a move: a broken-up one is told once, so its later segments have no caption. */
     const firstMove = firstMoveOf(events);
     /** When the last caption turned. */
     let captionStart = 0;
     for (const [index, event] of events.entries()) {
-        const drawn = cues.length;
-        switch (event.kind) {
-            case "moved": {
-                const motion = event.via && MOTION_OF[event.via];
-                const previous = events[index - 1];
-                const joins = swarm !== null && previous?.kind === "moved" && previous.fighter !== event.fighter && !previous.via && !event.via;
-                // Together with the walk before: it starts where that one did, and what follows waits for the longest.
-                if (joins) landed = swarm!.before;
-                else swarm = { before: landed, end: null };
-                walk(event.fighter, event.path, motion);
-                if (joins) landed = landed === null ? swarm!.end : swarm!.end === null ? landed : Math.max(landed, swarm!.end);
-                swarm!.end = landed;
-                const arrived = walked.get(event.fighter) ?? landed ?? 0;
-                // A Leap comes down in a cloud of dust, and everyone beside it is hit as it does (`struck`, `via`).
-                if (motion === "leap" && event.path.length > 1) {
-                    burst("slam", event.path.at(-1), arrived, 1);
-                    together = { via: "leap", start: arrived };
-                } else if (motion === "pushed") together = { via: "shove", start: arrived };
-                // A move told with no path went out of the viewer's sight (§27): lost there, not left where it was last seen.
-                const end = event.path.at(-1);
-                if (end !== undefined) at.set(event.fighter, end);
-                else at.delete(event.fighter);
-                break;
-            }
-            case "spotted":
-                text(event.fighter, beat(), "Spotted", "word");
-                break;
-            case "shot": {
-                // The Mage's bolt, the Spitter's acid; anyone else who shoots has a bow.
-                const shooter = as.get(event.fighter)?.character;
-                const missile = (event.via && SHOT_VIA_MISSILE[event.via]) ?? (shooter && SHOT_MISSILE[artCharacterOf(shooter)]) ?? "arrow";
-                const to = at.get(event.target);
-                const flight = flightOf(event.fighter, to, missile);
-                const land = beat(flight, strikeStep(event.fighter));
-                shotAt = to;
-                // Thunder cracks where it strikes.
-                if (event.via === "thunder" && event.result !== "miss") burst("thunder", to, land);
-                // An overwatch shot says so as it's loosed, so the camera's pan to the watcher says why.
-                if (event.reaction) say(event.fighter, land - flight, OVERWATCH_WORD);
-                fly(event.fighter, to, missile, event.result, land, flight, SHOT_AFTER_MS);
-                text(event.target, land, event.result === "miss" ? "Miss" : minus(event.damage), event.result,
-                    { hpChange: event.result === "miss" ? 0 : -event.damage, ...shotLabel(event), from: at.get(event.fighter) });
-                break;
-            }
-            case "struck": {
-                if (event.via === "bouncingArrow") {
-                    // The arrow flies on from the first target, never missing (§34.6).
-                    const to = at.get(event.target);
-                    const flight = still || shotAt === undefined || to === undefined ? 0 : flightMs(field, "arrow", shotAt, to);
-                    const land = beat(flight);
-                    flyFrom(shotAt, to, "arrow", "hit", land, flight, SHOT_AFTER_MS);
-                    text(event.target, land, minus(event.damage), "hit", { hpChange: -event.damage, from: shotAt });
-                    break;
-                }
-                if (event.via === "leap" || event.via === "shove") {
-                    // Everyone a Leap lands beside, or a Shove's collision, is hit at once, as it comes down or stops.
-                    if (together?.via !== event.via) together = { via: event.via, start: beat() };
-                    const { start } = together;
-                    landed = Math.max(landed ?? 0, start);
-                    // A collision throws up dust where the pushed one stopped: the first blow of it is on them.
-                    const previous = events[index - 1];
-                    if (event.via === "shove" && !(previous?.kind === "struck" && previous.via === "shove")) burst("slam", at.get(event.target), start);
-                    text(event.target, start, minus(event.damage), "hit", { hpChange: -event.damage, from: at.get(event.fighter) });
-                    break;
-                }
-                const land = beat(SLASH_MS, strikeStep(event.fighter));
-                const square = at.get(event.target);
-                if (event.reaction) say(event.fighter, land - SLASH_MS, GUARD_WORD);
-                const from = at.get(event.fighter);
-                if (square !== undefined && from !== undefined) cues.push({ kind: "slash", square, striker: event.fighter, from, start: land - SLASH_MS, length: 2 * SLASH_MS });
-                if (event.missed) text(event.target, land, "Miss", "miss", { hpChange: 0, from });
-                else text(event.target, land, minus(event.damage), "hit", { hpChange: -event.damage, from });
-                break;
-            }
-            case "burned":
-                text(event.fighter, beat(), minus(event.damage), "hit", { mark: event.effect ?? "burning", hpChange: -event.damage });
-                break;
-            case "ability": {
-                const when = beat();
-                say(event.fighter, when, ABILITIES[event.ability]!.name);
-                burst("aura", at.get(event.fighter), when);
-                break;
-            }
-            case "hatched": {
-                // The hatchling is a fighter only once the action is over: it stands up where the burst shows.
-                const when = beat();
-                say(event.fighter, when, ABILITIES.hatch!.name);
-                burst("aura", event.at, when);
-                break;
-            }
-            case "hunkered":
-            case "shieldWall":
-                say(event.fighter, beat(), STANCE_WORD[event.kind], event.kind);
-                break;
-            case "watching": {
-                // Every character a turn ends on watch is told at once, so they say so together.
-                const fighter = as.get(event.fighter);
-                const when = events[index - 1]?.kind === "watching" && landed !== null ? landed : beat();
-                if (fighter) say(event.fighter, when, shoots(fighter, options) ? OVERWATCH_WORD : ON_GUARD_WORD);
-                break;
-            }
-            case "fireball":
-            case "iceBall":
-            case "bile":
-            case "dynamite":
-            case "thrown": {
-                const item = event.kind === "thrown" ? event.item : null;
-                const blast = event.kind === "thrown" ? undefined : AREA_BLAST[event.kind];
-                // A draught is never thrown: it's drunk, and told as a heal.
-                if (item === "healingDraught") break;
-                const missile: Missile = item ?? blast!.missile;
-                const flight = flightOf(event.fighter, event.at, missile);
-                const land = beat(flight);
-                fly(event.fighter, event.at, missile, "landed", land, flight);
-                // A fireball or dynamite spreads over the 3×3, and so does a flask made to.
-                const radius = item && !(ITEMS[item] as Item).area ? 0 : 1;
-                burst(item ? THROWN_BURST[item] : blast!.burst, event.at, land, radius);
-                landing = { start: land, targets: event.targets };
-                if (event.damage > 0) event.targets.forEach(target => text(target, land, minus(areaDamage(event, target)), "hit", { hpChange: -areaDamage(event, target), from: event.at }));
-                break;
-            }
-            case "demolished":
-            case "burst": {
-                // A blow at the cover, or the Bloater's splash over the 3×3
-                // round it: everyone it caught is hit at once as it lands.
-                let land: number, from: Square | undefined;
-                if (event.kind === "demolished") {
-                    land = beat(SLASH_MS);
-                    from = at.get(event.fighter);
-                    if (from !== undefined) cues.push({ kind: "slash", square: event.at, striker: event.fighter, from, start: land - SLASH_MS, length: 2 * SLASH_MS });
-                } else {
-                    land = beat(0, strikeStep(event.fighter));
-                    from = at.get(event.fighter);
-                    burst("acid", from, land, 1);
-                }
-                landing = { start: land, targets: event.targets };
-                event.targets.forEach(target => text(target, land, minus(areaDamage(event, target)), "hit", { hpChange: -areaDamage(event, target), from }));
-                break;
-            }
-            case "blasted":
-                cues.push({ kind: "scorch", squares: event.squares, start: (landing?.start ?? 0) + Math.round(BURST_MS * SCORCH_AT), length: Math.round(BURST_MS * (1 - SCORCH_AT)) });
-                break;
-            case "healed":
-                text(event.target, beat(), event.hp > 0 ? `+${event.hp}` : "Cured", "heal", { hpChange: event.hp });
-                break;
-            case "raised":
-                text(event.target, beat(), `+${event.hp}`, "heal", { label: "Raised", hpChange: event.hp });
-                break;
-            case "downed": {
-                // It stands as it was until the blow that downed it lands, then fades.
-                const blow = latest.get(event.fighter);
-                const fighter = as.get(event.fighter);
-                const square = at.get(event.fighter);
-                const land = beat();
-                if (fighter && square !== undefined) cues.push({ kind: "fall", fighter: { ...fighter, square }, start: blow?.start ?? land, length: FALL_MS, arrives: walked.get(event.fighter) });
-                text(event.fighter, land, "Down", "word");
-                break;
-            }
-            case "effect": {
-                const cue = latest.get(event.fighter);
-                if (event.change === "cleared") {
-                    if (cue?.tone === "heal" && !cue.label && cue.value !== "Cured") cue.label = "Cured";
-                    break;
-                }
-                const { name } = EFFECTS[event.effect]!;
-                if (cue && (cue.tone === "hit" || cue.tone === "graze") && !cue.label && !cue.mark) cue.label = name;
-                else if (landing?.targets.includes(event.fighter)) text(event.fighter, landing.start, name, "word");
-                else {
-                    // A blessing on several at once — a Taunt, a Blessing — comes down on all of them together.
-                    const previous = events[index - 1];
-                    const when = previous?.kind === "effect" && previous.effect === event.effect && previous.change !== "cleared" && landed !== null ? landed : beat();
-                    text(event.fighter, when, name, "word");
-                    const glow = BUFF_BURST[event.effect];
-                    if (glow) burst(glow, at.get(event.fighter), when);
-                }
-                break;
-            }
-        }
+        const drawn = t.cues.length;
+        (TELL[event.kind] as ((timeline: Timeline, event: ToldEvent, index: number) => void) | undefined)?.(t, event, index);
         // The caption turns to an event as the first of its cues starts, never before the last caption did, so they read in the order things happened.
-        const added = cues.slice(drawn);
+        const added = t.cues.slice(drawn);
         if (added.length > 0 && (event.kind !== "moved" || index === firstMove)) {
             captionStart = Math.max(captionStart, Math.min(...added.map(cue => cue.start)));
-            cues.push({ kind: "caption", event: index, start: captionStart, length: 0 });
+            t.cues.push({ kind: "caption", event: index, start: captionStart, length: 0 });
         }
     }
-
-    return closeCaptions(cues);
+    return closeCaptions(t.cues);
 }
 
 /**
