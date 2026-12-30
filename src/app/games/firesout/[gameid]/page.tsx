@@ -46,7 +46,7 @@ import {
     totalDamage,
     VehicleId,
 } from "@/games/FiresOut/rules";
-import { abandonedGameStatus, finishedGameCopy, isPlayersTurn, nameForUserId, reorderAllByIds, scoreboardSeatOrder } from "@/utils/ui/players";
+import { abandonedGameStatus, isPlayersTurn, nameForUserId, reorderAllByIds, scoreboardSeatOrder } from "@/utils/ui/players";
 
 type FOState = IFiresOutSpecificGameStateResponse;
 type FOFigure = FOState['firefighters'][number];
@@ -325,7 +325,6 @@ export default function GameFiresOut({ params }: { params: Promise<{ gameid: uui
     const showBoard = !!gs && !recap.loading;
 
     const abandoned = abandonedGameStatus(complete, gameData?.endReason, nameForUserId(gameData, gameData?.forfeitedBy));
-    const teamEnding = gameData ? finishedGameCopy(gameData) : null;
 
     const subtitle = boardSubtitle(gameData, abandoned, complete && 'Game over',
         data => isMyTurn ? "Your turn" : `${nameForUserId(data, displayedCurrentTurn)}'s turn`);
@@ -422,7 +421,7 @@ export default function GameFiresOut({ params }: { params: Promise<{ gameid: uui
 
                     {complete && (
                         <GameFinishBanner
-                            message={abandoned ? abandoned.message : coopFinishMessage(gameData?.endReason === 'teamwin', gameData?.endDetail, teamEnding,
+                            message={abandoned ? abandoned.message : coopFinishMessage(gameData?.endReason === 'teamwin', gameData,
                                 'The crew rescued everyone! 🎉', "The crew couldn't make it out in time.")}
                             gameId={gameId}
                             gameUrl="firesout"

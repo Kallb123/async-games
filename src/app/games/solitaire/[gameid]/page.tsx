@@ -5,7 +5,7 @@ import { usePathname } from "next/navigation";
 import { uuidString } from "@/utils/apiModels/GameDataApi";
 import { SolitaireDraw, SolitaireMoveCard, SolitaireUndo, SolitaireAutoSolve } from "@/utils/apiModels/GameLogic";
 import GameShell from "@/components/ui/GameShell";
-import { boardMenuOptions } from "@/utils/ui/gameShell";
+import { boardMenuOptions, boardSubtitle } from "@/utils/ui/gameShell";
 import Stat from "@/components/ui/Stat";
 import ActionButton from "@/components/ui/ActionButton";
 import { useAuthGuard } from "@/utils/hooks/useAuthGuard";
@@ -70,11 +70,8 @@ export default function GameSolitaire({ params }: { params: Promise<{ gameid: uu
     const stalemated = !!state && !complete && state.stalemated;
     const autoSolveAvailable = !!state && !complete && !hasHiddenTableauCards(state.tableau);
 
-    let subtitle: React.ReactNode = 'Loading…';
-    if (state) {
-        const drawLabel = state.drawMode === 'DRAW_3' ? 'Draw-3' : 'Draw-1';
-        subtitle = complete ? '🏆 Solved!' : `${drawLabel} · your move`;
-    }
+    const subtitle = boardSubtitle(state, null, complete && '🏆 Solved!',
+        shown => `${shown.drawMode === 'DRAW_3' ? 'Draw-3' : 'Draw-1'} · your move`);
 
     const menuOptions = boardMenuOptions(complete, endGame);
 

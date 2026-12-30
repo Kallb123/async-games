@@ -12,7 +12,8 @@ import SettlementsAndCitiesBoard from "@/games/SettlementsAndCities/components/S
 import SettlementsAndCitiesActions, { SACBoardMode } from "@/games/SettlementsAndCities/components/SettlementsAndCitiesActions";
 import SACTradeOffers from "@/games/SettlementsAndCities/components/SACTradeOffers";
 import GameShell from "@/components/ui/GameShell";
-import { boardMenuOptions, boardSubtitle, winnerLine } from "@/utils/ui/gameShell";
+import { boardMenuOptions, boardSubtitle, winnerBanner, winnerLine } from "@/utils/ui/gameShell";
+import { YourMove } from "@/components/ui/YourMove";
 import RollReadout from "@/components/ui/RollReadout";
 import ReadOnlyPanel from "@/components/ui/ReadOnlyPanel";
 import GameScoreboard, { ScoreEntry } from "@/components/ui/GameScoreboard";
@@ -143,7 +144,7 @@ function turnLine(gs: SACState, isMyTurn: boolean, mover: string): React.ReactNo
     if (!isMyTurn) return <>{mover}&apos;s move</>;
     return gs.hasRolled
         ? <>You rolled <b>{gs.lastRoll}</b> · build or end turn</>
-        : <><span className="ag-hi">Your move</span> · roll the dice</>;
+        : <YourMove>roll the dice</YourMove>;
 }
 
 /** The turn line, and the expansions in play after it. */
@@ -415,7 +416,7 @@ export default function GameSettlementsAndCities({ params }: { params: Promise<{
                 <GameFinishBanner
                     message={abandoned
                         ? abandoned.message
-                        : currentUserWon ? 'You won! 🎉' : `${winnerName} won! Better luck next time.`}
+                        : winnerBanner(currentUserWon, winnerName)}
                     gameId={gameId}
                     gameUrl="settlementsandcities"
                     usernameList={usernameList}

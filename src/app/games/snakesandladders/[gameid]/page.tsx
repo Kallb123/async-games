@@ -7,7 +7,8 @@ import { ISnakesAndLaddersGameDataResponse } from "@/games/SnakesAndLadders/apiM
 import { uuidString } from "@/utils/apiModels/GameDataApi";
 import type { ICommandResponse } from "@/app/api/game/command/route";
 import GameShell from "@/components/ui/GameShell";
-import { boardMenuOptions, boardSubtitle, winnerLine } from "@/utils/ui/gameShell";
+import { boardMenuOptions, boardSubtitle, winnerBanner, winnerLine } from "@/utils/ui/gameShell";
+import { YourMove } from "@/components/ui/YourMove";
 import GameScoreboard, { ScoreEntry } from "@/components/ui/GameScoreboard";
 import GameFinishBanner from "@/components/ui/GameFinishBanner";
 import SnakesAndLaddersBoard from "@/games/SnakesAndLadders/components/SnakesAndLaddersBoard";
@@ -104,7 +105,7 @@ export default function GameSnakesAndLadders({ params }: { params: Promise<{ gam
 
     // ── Top-bar status line ──────────────────────────────────────────────────
     const subtitle = boardSubtitle(boardState, abandoned, complete && winnerLine(currentUserWon, getWinnerDisplayName()), () => isMyTurn
-        ? <><span className="ag-hi">Your move</span> · {bonusRoll ? 'roll again' : 'roll the die'}</>
+        ? <YourMove>{bonusRoll ? 'roll again' : 'roll the die'}</YourMove>
         : <>{currentTurnUsername}&apos;s move</>);
 
     // ── Scoreboard: each player's square is their score ──────────────────────
@@ -174,7 +175,7 @@ export default function GameSnakesAndLadders({ params }: { params: Promise<{ gam
                 <GameFinishBanner
                     message={abandoned
                         ? abandoned.message
-                        : currentUserWon ? 'You won! 🎉' : `${getWinnerDisplayName()} won! Better luck next time.`}
+                        : winnerBanner(currentUserWon, getWinnerDisplayName())}
                     gameId={gameId}
                     gameUrl="snakesandladders"
                     usernameList={usernameList}

@@ -5,7 +5,7 @@ import { usePathname } from "next/navigation";
 import { IDiceCitiesGameDataResponse, IDiceCitiesGameStateResponse, IDiceCitiesPlayerStateResponse } from "@/games/DiceCities/apiModels";
 import { uuidString } from "@/utils/apiModels/GameDataApi";
 import GameShell from "@/components/ui/GameShell";
-import { boardMenuOptions, boardSubtitle, winnerLine } from "@/utils/ui/gameShell";
+import { boardMenuOptions, boardSubtitle, winnerBanner, winnerLine } from "@/utils/ui/gameShell";
 import ReadOnlyPanel from "@/components/ui/ReadOnlyPanel";
 import GameScoreboard, { ScoreEntry } from "@/components/ui/GameScoreboard";
 import GameFinishBanner from "@/components/ui/GameFinishBanner";
@@ -179,7 +179,7 @@ export default function GameDiceCities({ params }: { params: Promise<{ gameid: u
                 <GameFinishBanner
                     message={abandoned
                         ? abandoned.message
-                        : currentUserWon ? 'You won! 🎉' : `${getWinnerDisplayName()} won! Better luck next time.`}
+                        : winnerBanner(currentUserWon, getWinnerDisplayName())}
                     gameId={gameId}
                     gameUrl="dicecities"
                     usernameList={usernameList}

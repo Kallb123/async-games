@@ -6,7 +6,8 @@ import { useState } from "react";
 import { uuidString } from "@/utils/apiModels/GameDataApi";
 import type { ISmartthinkGameDataResponse } from "@/games/Smartthink/apiModels";
 import GameShell from "@/components/ui/GameShell";
-import { boardMenuOptions, boardSubtitle, winnerLine } from "@/utils/ui/gameShell";
+import { boardMenuOptions, boardSubtitle, winnerBanner, winnerLine } from "@/utils/ui/gameShell";
+import { YourMove } from "@/components/ui/YourMove";
 import GameScoreboard, { ScoreEntry } from "@/components/ui/GameScoreboard";
 import GameFinishBanner from "@/components/ui/GameFinishBanner";
 import SmartthinkBoard from "@/games/Smartthink/components/SmartthinkBoard";
@@ -69,10 +70,10 @@ export default function GameSmartthink({ params }: { params: Promise<{ gameid: u
     const subtitle = boardSubtitle(displayed, abandoned, complete && winnerLine(currentUserWon, getWinnerDisplayName(), '🏆 You cracked it!'), shown => {
         if (!shown.secretCodeSet) {
             return isCodeSetter
-                ? <><span className="ag-hi">Your move</span> · hide a code for {shown.codeBreakerUsername}</>
+                ? <YourMove>hide a code for {shown.codeBreakerUsername}</YourMove>
                 : <>Waiting for {shown.codeSetterUsername} to set a code</>;
         }
-        if (isMyTurn && isCodeBreaker) return <><span className="ag-hi">Your move</span> · crack {shown.codeSetterUsername}&apos;s code</>;
+        if (isMyTurn && isCodeBreaker) return <YourMove>crack {shown.codeSetterUsername}&apos;s code</YourMove>;
         return <>Waiting on {shown.codeBreakerUsername}&apos;s guess</>;
     });
 
@@ -113,7 +114,7 @@ export default function GameSmartthink({ params }: { params: Promise<{ gameid: u
                 <GameFinishBanner
                     message={abandoned
                         ? abandoned.message
-                        : currentUserWon ? 'You cracked it! 🎉' : `${getWinnerDisplayName()} won! Better luck next time.`}
+                        : winnerBanner(currentUserWon, getWinnerDisplayName(), 'You cracked it! 🎉')}
                     gameId={gameId}
                     gameUrl="smartthink"
                     usernameList={usernameList}

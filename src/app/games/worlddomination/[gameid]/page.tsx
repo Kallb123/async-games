@@ -10,6 +10,7 @@ import WorldDominationBoard from "@/games/WorldDomination/components/WorldDomina
 import WorldDominationActions from "@/games/WorldDomination/components/WorldDominationActions";
 import GameShell from "@/components/ui/GameShell";
 import { boardMenuOptions, boardSubtitle, winnerLine } from "@/utils/ui/gameShell";
+import { YourMove } from "@/components/ui/YourMove";
 import ReadOnlyPanel from "@/components/ui/ReadOnlyPanel";
 import GameScoreboard, { ScoreEntry } from "@/components/ui/GameScoreboard";
 import GameFinishBanner from "@/components/ui/GameFinishBanner";
@@ -173,7 +174,7 @@ export default function GameWorldDomination({ params }: { params: Promise<{ game
 
     // ── Top-bar status line ──────────────────────────────────────────────────
     const subtitle = boardSubtitle(gs, abandoned, complete && winnerLine(currentUserWon, getWinnerDisplayName()), gs => isMyTurn
-        ? <><span className="ag-hi">Your move</span> · {PHASE_LABEL[gs.phase]} phase</>
+        ? <YourMove>{PHASE_LABEL[gs.phase]} phase</YourMove>
         : <>{currentTurnUsername}&apos;s move · {PHASE_LABEL[gs.phase]}</>);
 
     // ── Scoreboard ────────────────────────────────────────────────────────────

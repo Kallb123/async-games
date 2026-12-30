@@ -14,7 +14,8 @@ import BannedIsletTreasureTally from "@/games/BannedIslet/components/BannedIslet
 import BannedIsletEndTurnScreen from "@/games/BannedIslet/components/BannedIsletEndTurnScreen";
 import { guide as bannedIsletGuide } from "@/games/BannedIslet/guide";
 import GameShell from "@/components/ui/GameShell";
-import { boardMenuOptions, boardSubtitle, coopFinishMessage } from "@/utils/ui/gameShell";
+import { boardMenuOptions, boardSubtitle, coopEndLine, coopFinishMessage } from "@/utils/ui/gameShell";
+import { ActionsTurnLine } from "@/components/ui/YourMove";
 import RoleIntroPopup from "@/components/ui/RoleIntroPopup";
 import GameScoreboard, { ScoreEntry } from "@/components/ui/GameScoreboard";
 import GameFinishBanner from "@/components/ui/GameFinishBanner";
@@ -49,7 +50,7 @@ import {
     shoreUpsPerAction,
 } from "@/games/BannedIslet/rules";
 import { playerColourForId } from "@/utils/ui/playerColours";
-import { abandonedGameStatus, finishedGameCopy, isPlayersTurn, nameForUserId, scoreboardSeatOrder } from "@/utils/ui/players";
+import { abandonedGameStatus, isPlayersTurn, nameForUserId, scoreboardSeatOrder } from "@/utils/ui/players";
 
 type BIState = IBannedIsletSpecificGameStateResponse;
 type BIPlayer = BIState['playerStates'][string];
@@ -66,25 +67,19 @@ function navigatorReachOf(gs: BIState, me: BIPlayer, myUserId: string): Record<s
         .map(p => [p.userId, navigatorMoveTargets(gs.positions, p.position, p.role)]));
 }
 
-// What the island's tag asks for, for each armed pick.
-const BOARD_TAGS: Record<BannedIsletPick['mode'], (pick: BannedIsletPick, gs: BIState, nameOf: (userId: string) => string) => string> = {
-    move: () => 'Choose a tile to move to',
-    pilotFlight: () => 'Choose any tile on the island to fly to',
-    navigatorMove: ({ userId }, _, nameOf) => `Choose where to send ${userId ? nameOf(userId) : 'them'}`,
-    shoreUp: ({ first }, gs) => first === undefined
-        ? 'Choose a flooded tile to shore up'
-        : `Choose a second flooded tile to dry with ${tileName(gs.positions[first].tile)}`,
-    sandbags: () => 'Choose any flooded tile to sandbag',
-    helicopterLift: () => 'Choose where the helicopter puts them down',
-};
-
-// ── Top-bar status line ──────────────────────────────────────────────────
-function turnLine(gs: BIState, isMyTurn: boolean, me: BIPlayer | undefined, mover: string): React.ReactNode {
-    if (!isMyTurn) return <>{mover}&apos;s move</>;
-    if (gs.phase === 'discard') return <span className="ag-hi">Discard down to {HAND_LIMIT}</span>;
-    return <><span className="ag-hi">Your move</span> · {me?.actionsLeft ?? 0} actions left</>;
+/** What the island's tag asks for, for an armed pick. */
+function boardTagOf(pick: BannedIsletPick, gs: BIState, nameOf: (userId: string) => string): string {
+    switch (pick.mode) {
+        case 'move': return 'Choose a tile to move to';
+        case 'pilotFlight': return 'Choose any tile on the island to fly to';
+        case 'navigatorMove': return `Choose where to send ${pick.userId ? nameOf(pick.userId) : 'them'}`;
+        case 'shoreUp': return pick.first === undefined
+            ? 'Choose a flooded tile to shore up'
+            : `Choose a second flooded tile to dry with ${tileName(gs.positions[pick.first].tile)}`;
+        case 'sandbags': return 'Choose any flooded tile to sandbag';
+        case 'helicopterLift': return 'Choose where the helicopter puts them down';
+    }
 }
-
 
 // docs/games/banned-islet.md §21.6 PR 4: the board screen, first pass — enough
 // of the island on screen to play §8's action phase by hand, so every PR after
@@ -279,16 +274,15 @@ export default function GameBannedIslet({ params }: { params: Promise<{ gameid: 
     }
 
     const boardTag = pickLive && pick && gs && !isBoarding(pick)
-        ? BOARD_TAGS[pick.mode](pick, gs, userId => nameForUserId(gameData, userId))
+        ? boardTagOf(pick, gs, userId => nameForUserId(gameData, userId))
         : null;
 
     const currentTurnUsername = nameForUserId(gameData, displayedCurrentTurn);
     const abandoned = abandonedGameStatus(complete, gameData?.endReason, nameForUserId(gameData, gameData?.forfeitedBy));
-    const teamEnding = gameData ? finishedGameCopy(gameData) : null;
+    const teamWon = gameData?.endReason !== 'teamloss';
 
-    const subtitle = boardSubtitle(gs, abandoned,
-        complete && (gameData?.endReason === 'teamloss' ? '💀 The team lost' : '🎉 The team escaped!'),
-        gs => turnLine(gs, isMyTurn, me, currentTurnUsername));
+    const subtitle = boardSubtitle(gs, abandoned, complete && coopEndLine(teamWon, '🎉 The team escaped!'),
+        gs => <ActionsTurnLine isMyTurn={isMyTurn} mover={currentTurnUsername} ask={gs.phase === 'discard' && `Discard down to ${HAND_LIMIT}`} actionsLeft={me?.actionsLeft ?? 0} />);
 
     const scoreEntries: ScoreEntry[] = gs
         ? scoreboardOrder.flatMap((userId): ScoreEntry[] => {
@@ -388,7 +382,7 @@ export default function GameBannedIslet({ params }: { params: Promise<{ gameid: 
                         <GameFinishBanner
                             // Which of §4.2's four defeats it was, in the
                             // words the game logged it in.
-                            message={abandoned ? abandoned.message : coopFinishMessage(gameData?.endReason !== 'teamloss', gameData?.endDetail, teamEnding,
+                            message={abandoned ? abandoned.message : coopFinishMessage(teamWon, gameData,
                                 'Four relics off a sinking island, and everyone aboard! 🎉', 'The sea took the island.')}
                             gameId={gameId}
                             gameUrl="bannedislet"

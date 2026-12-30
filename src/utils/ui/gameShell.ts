@@ -4,21 +4,23 @@
 
 import type { ReactNode } from "react";
 import type { GameOption } from "@/components/ui/GameOptionsMenu";
+import { finishedGameCopy, type FinishedGameOutcome } from "@/utils/ui/players";
 
 /**
  * The line under a board's title: "Loading…" before its state arrives, how an
- * abandoned game ended, `finished` once the game has been played out (false
- * while it hasn't), and otherwise what `playing` says of the turn in hand.
+ * abandoned game ended, `finished` once the game has been played out (false,
+ * null or undefined while it hasn't — so `complete && …` reads right), and
+ * otherwise what `playing` says of the turn in hand.
  */
 export function boardSubtitle<S>(
     gs: S | null | undefined,
     abandoned: { subtitle: string } | null,
-    finished: ReactNode | false,
+    finished: ReactNode,
     playing: (gs: S) => ReactNode,
 ): ReactNode {
     if (!gs) return "Loading…";
     if (abandoned) return abandoned.subtitle;
-    if (finished !== false) return finished;
+    if (finished != null && finished !== false) return finished;
     return playing(gs);
 }
 
@@ -27,15 +29,25 @@ export function winnerLine(won: boolean, winnerName: string, youWon = "🏆 You 
     return won ? youWon : `${winnerName} won`;
 }
 
+/** The finish banner's line for a game with one winner: `youWon` when it's the viewer. */
+export function winnerBanner(won: boolean, winnerName: string, youWon = "You won! 🎉"): string {
+    return won ? youWon : `${winnerName} won! Better luck next time.`;
+}
+
+/** Under a co-op board's title once the game is played out: `winLine`, or the team lost. */
+export function coopEndLine(won: boolean, winLine: string): string {
+    return won ? winLine : "💀 The team lost";
+}
+
 /**
  * What a co-op game's finish banner says once the game is played out:
- * `winMessage`, or how the team lost in the words the game logged it in
- * (`teamEnding`, from `finishedGameCopy`) — `lossFallback` only for a game that
- * ended before a reason was recorded.
+ * `winMessage`, or how the team lost in the words the game logged it in (see
+ * `finishedGameCopy`) — `lossFallback` only for a game that ended before a
+ * reason was recorded.
  */
-export function coopFinishMessage(won: boolean, endDetail: string | undefined, teamEnding: string | null, winMessage: string, lossFallback: string): string {
+export function coopFinishMessage(won: boolean, game: FinishedGameOutcome | null | undefined, winMessage: string, lossFallback: string): string {
     if (won) return winMessage;
-    return endDetail ? `${teamEnding}.` : lossFallback;
+    return game?.endDetail ? `${finishedGameCopy(game)}.` : lossFallback;
 }
 
 /**

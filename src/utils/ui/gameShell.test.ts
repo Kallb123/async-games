@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { boardMenuOptions, boardSubtitle, coopFinishMessage, winnerLine } from "./gameShell";
+import { boardMenuOptions, boardSubtitle, coopEndLine, coopFinishMessage, winnerBanner, winnerLine } from "./gameShell";
 
 describe("boardSubtitle", () => {
     const playing = (gs: { turn: string }) => `${gs.turn}'s move`;
@@ -17,6 +17,11 @@ describe("boardSubtitle", () => {
         expect(boardSubtitle({ turn: "Ada" }, null, "Ada won", playing)).toBe("Ada won");
         expect(boardSubtitle({ turn: "Ada" }, null, false, playing)).toBe("Ada's move");
     });
+
+    it("reads null and undefined as not finished, like false", () => {
+        expect(boardSubtitle({ turn: "Ada" }, null, null, playing)).toBe("Ada's move");
+        expect(boardSubtitle({ turn: "Ada" }, null, undefined, playing)).toBe("Ada's move");
+    });
 });
 
 describe("winnerLine", () => {
@@ -27,11 +32,29 @@ describe("winnerLine", () => {
     });
 });
 
+describe("winnerBanner", () => {
+    it("names the winner, or congratulates the viewer in the game's own words", () => {
+        expect(winnerBanner(false, "Ada")).toBe("Ada won! Better luck next time.");
+        expect(winnerBanner(true, "Ada")).toBe("You won! 🎉");
+        expect(winnerBanner(true, "Ada", "You cracked it! 🎉")).toBe("You cracked it! 🎉");
+    });
+});
+
+describe("coopEndLine", () => {
+    it("says the game's own win, or that the team lost", () => {
+        expect(coopEndLine(true, "🎉 The team escaped!")).toBe("🎉 The team escaped!");
+        expect(coopEndLine(false, "🎉 The team escaped!")).toBe("💀 The team lost");
+    });
+});
+
 describe("coopFinishMessage", () => {
+    const lost = { winner: "", endReason: "teamloss", endDetail: "the pier sank" } as const;
+
     it("tells a loss in the game's own words, falling back for a game that recorded none", () => {
-        expect(coopFinishMessage(true, "pier", "The pier sank", "Escaped!", "Lost.")).toBe("Escaped!");
-        expect(coopFinishMessage(false, "pier", "The pier sank", "Escaped!", "Lost.")).toBe("The pier sank.");
-        expect(coopFinishMessage(false, undefined, null, "Escaped!", "Lost.")).toBe("Lost.");
+        expect(coopFinishMessage(true, lost, "Escaped!", "Lost.")).toBe("Escaped!");
+        expect(coopFinishMessage(false, lost, "Escaped!", "Lost.")).toBe("The team lost — the pier sank.");
+        expect(coopFinishMessage(false, { ...lost, endDetail: undefined }, "Escaped!", "Lost.")).toBe("Lost.");
+        expect(coopFinishMessage(false, null, "Escaped!", "Lost.")).toBe("Lost.");
     });
 });
 

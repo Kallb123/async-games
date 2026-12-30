@@ -32,7 +32,7 @@ import type { CharacterModels } from "./characterModels";
 import { fallingAt, mayBeHidden, shoveOf, type Falling } from "./figureCues";
 import { FigurePools } from "./figurePools";
 import { BattleFx } from "./fx3d";
-import { azimuthOf, cameraBasis, cameraFor, figureMatrix, lerp3, lightOf, lookAtFor, lookAtGround, onScreen, QUARTER, squareCentre, toFrame, type BoardFrame, type BoardLayout, type CameraBasis, type Vec3 } from "./iso3d";
+import { add, azimuthOf, cameraBasis, cameraFor, figureMatrix, lerp3, lightOf, lookAtFor, lookAtGround, onScreen, QUARTER, squareCentre, toFrame, type BoardFrame, type BoardLayout, type CameraBasis, type Vec3 } from "./iso3d";
 import { MarkLayer, marksOf, type MarkLevel } from "./marks3d";
 import { GroundOutlines, type Outline } from "./outlines3d";
 import { NO_PREVIEWS, Previews3D, type PreviewSpec } from "./previews3d";
@@ -154,7 +154,6 @@ interface PoseFrame {
 /** A pose as it's worked out: on a square, or between two as it walks, before its feet are placed. */
 type Posing = Omit<Pose, "feet" | "at"> & { square: Square; feet: Vec3 | null; lift: number };
 
-const plus = (a: Vec3, b: Vec3): Vec3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
 
 export class Board3D {
     readonly canvas: HTMLCanvasElement;
@@ -685,29 +684,30 @@ export class Board3D {
         if (!leg) pose.knock = shoveOf(this.shovesOf(playing, fighter.id), ms, field, this.basis);
     }
 
-    /** One figure of `character`, fully there or, with an `opacity` under 1, faint: fading, or a body lying (`FALLEN_OPACITY`) as the isometric board draws it. A nest has no model: it is its sprite, destroyed where a body would lie. */
-    private layBody(models: CharacterModels, character: CharacterId, at: Vec3, facing: Facing, fallen: boolean, tint: Color | null, opacity = 1): void {
+    /** One figure of `character`, fully there or, with an `opacity` under 1, faint: fading, or a body lying (`FALLEN_OPACITY`) as the isometric board draws it. A nest has no model: it is its sprite, destroyed where a body would lie, and gives back null; a figure gives back the matrix it was placed with (the class's scratch, good until the next body). */
+    private layBody(models: CharacterModels, character: CharacterId, at: Vec3, facing: Facing, fallen: boolean, tint: Color | null, opacity = 1): Matrix4 | null {
         const structure = structureArt(character, fallen ? "fallen" : "standing");
         if (structure) {
             this.marks?.structure(at, structure, opacity);
-            return;
+            return null;
         }
         this.matrix.fromArray(figureMatrix(at, facing, fallen));
         if (opacity < 1) this.pools.place(models, character, "faint", this.matrix, tint, opacity);
         else this.pools.place(models, character, "solid", this.matrix, tint);
+        return this.matrix;
     }
 
     /** A figure going down: standing where it fell, fading out as its body fades in, its bar fading with it and no marks on it. */
-    private layFalling(models: CharacterModels, spec: FigureSpec, pose: Pose, { fade: falling, from }: NonNullable<Pose["falling"]>, bars: BarSpec[]): void {
+    private layFalling(models: CharacterModels, spec: FigureSpec, pose: Pose, { fade, from }: NonNullable<Pose["falling"]>, bars: BarSpec[]): void {
         const { fighter, tint } = spec;
-        if (falling.standing > 0) {
-            this.layBody(models, fighter.character, plus(from, pose.knock), spec.facing, false, tint, falling.standing);
-            if (spec.bar !== false) bars.push({ feet: from, ...barLevels(pose.drawn, pose.drawn, undefined, undefined, this.rules), tint, fade: falling.standing });
+        if (fade.standing > 0) {
+            this.layBody(models, fighter.character, add(from, pose.knock), spec.facing, false, tint, fade.standing);
+            if (spec.bar !== false) bars.push({ feet: from, ...barLevels(pose.drawn, pose.drawn, undefined, undefined, this.rules), tint, fade: fade.standing });
         }
         // Up to the opacity a body at rest is drawn at, so nothing pops when the action is over.
-        if (falling.lying !== null && falling.lying > 0) this.layBody(models, fighter.character, pose.at, spec.facing, true, tint, falling.lying * FALLEN_OPACITY);
+        if (fade.lying !== null && fade.lying > 0) this.layBody(models, fighter.character, pose.at, spec.facing, true, tint, fade.lying * FALLEN_OPACITY);
         // One shadow under both, there while either is: it is on the ground where it fell, and stays put.
-        this.shadows.add(pose.feet, Math.max(falling.standing, falling.lying ?? 0));
+        this.shadows.add(pose.feet, Math.max(fade.standing, fade.lying ?? 0));
         this.placed.push({ id: fighter.id, feet: pose.at, standing: false });
         this.layMarks(pose.at, fighter, fighter, "none");
     }
@@ -715,12 +715,12 @@ export class Board3D {
     /** A figure standing, walking or lying at rest, knocked aside if a blow is moving it, with its bar and marks over where it stands. */
     private layUpright(models: CharacterModels, field: Battlefield, spec: FigureSpec, pose: Pose, bars: BarSpec[]): void {
         const { fighter, tint } = spec;
-        const body = plus(pose.at, pose.knock);
-        this.layBody(models, fighter.character, body, pose.facing, !pose.standing, tint, pose.standing ? 1 : FALLEN_OPACITY);
+        const body = add(pose.at, pose.knock);
+        const placed = this.layBody(models, fighter.character, body, pose.facing, !pose.standing, tint, pose.standing ? 1 : FALLEN_OPACITY);
         // On the ground the figure stands on, not where it bobs or is knocked to.
         this.shadows.add(pose.feet);
         // Standing figures only: a body on the ground is never the faint figure a wall hides.
-        if (pose.standing && !structureArt(fighter.character, "standing") && mayBeHidden(field, this.basis, body, this.top)) this.pools.place(models, fighter.character, "hidden", this.matrix, tint);
+        if (pose.standing && placed && mayBeHidden(field, this.basis, body, this.top)) this.pools.place(models, fighter.character, "hidden", placed, tint);
         this.placed.push({ id: fighter.id, feet: pose.at, standing: pose.standing });
         if (pose.standing && spec.bar !== false) bars.push({ feet: pose.at, ...barLevels(pose.drawn, fighter, pose.chip, this.hpChange?.get(fighter.id), this.rules), tint });
         this.layMarks(pose.at, fighter, pose.drawn, pose.level);
@@ -904,7 +904,7 @@ export class Board3D {
         const halfW = width / 2 / view.zoom, halfH = height / 2 / view.zoom;
         Object.assign(this.lens, { left: -halfW, right: halfW, top: halfH, bottom: -halfH });
         this.lens.updateProjectionMatrix();
-        const look = view.target.map((n, i) => n + this.shake[i]) as Vec3;
+        const look = add(view.target, this.shake);
         this.lens.position.set(...look.map((n, i) => n + this.basis.back[i] * 150) as Vec3);
         this.lens.up.set(0, 1, 0);
         this.lens.lookAt(...look);

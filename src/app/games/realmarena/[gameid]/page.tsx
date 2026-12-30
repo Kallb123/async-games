@@ -32,6 +32,7 @@ import TurnNavControls from "@/components/games/TurnNavControls";
 import TurnRecapScreen from "@/components/games/TurnRecapScreen";
 import GameShell from "@/components/ui/GameShell";
 import { boardMenuOptions, boardSubtitle, winnerLine } from "@/utils/ui/gameShell";
+import { YourMove } from "@/components/ui/YourMove";
 import GameScoreboard, { ScoreEntry } from "@/components/ui/GameScoreboard";
 import GameFinishBanner from "@/components/ui/GameFinishBanner";
 import RealmArenaTeamHealth from "@/games/RealmArena/components/RealmArenaTeamHealth";
@@ -76,9 +77,9 @@ function subtitleOf(
     turn: { complete: boolean; mustering: boolean; isMyTurn: boolean; currentTurnName: string; mover: string; warbandMoving: boolean },
 ): React.ReactNode {
     return boardSubtitle(gs, ending.abandoned, turn.complete && endingLine(ending), gs => {
-        if (turn.mustering) return turn.isMyTurn ? <><span className="ag-hi">Your move</span> · muster your squad</> : <>{turn.currentTurnName} is mustering</>;
+        if (turn.mustering) return turn.isMyTurn ? <YourMove>muster your squad</YourMove> : <>{turn.currentTurnName} is mustering</>;
         const round = `round ${gs.round} of ${gs.battleRounds}`;
-        if (turn.isMyTurn) return <><span className="ag-hi">Your move</span> · {round}</>;
+        if (turn.isMyTurn) return <YourMove>{round}</YourMove>;
         return turn.warbandMoving ? <>{turn.mover} is moving… · {round}</> : <>{turn.mover}&apos;s move · {round}</>;
     });
 }

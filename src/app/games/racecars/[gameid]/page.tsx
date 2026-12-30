@@ -17,6 +17,7 @@ import { guide as raceCarsGuide } from "@/games/RaceCars/guide";
 import { tutorial as raceCarsTutorial } from "@/games/RaceCars/tutorial";
 import GameShell from "@/components/ui/GameShell";
 import { boardMenuOptions, boardSubtitle } from "@/utils/ui/gameShell";
+import { YourMove } from "@/components/ui/YourMove";
 import GameScoreboard, { ScoreEntry } from "@/components/ui/GameScoreboard";
 import GameFinishBanner from "@/components/ui/GameFinishBanner";
 import Stat from "@/components/ui/Stat";
@@ -230,7 +231,7 @@ export default function GameRaceCars({ params }: { params: Promise<{ gameid: uui
 
     const subtitle = boardSubtitle(gs, abandoned, complete && `🏁 ${nameForUserId(gameData, gameData?.winner)} takes the flag`,
         gs => isMyTurn
-            ? <><span className="ag-hi">Your move</span> · {turnPrompt(me?.phase, me?.roll ?? null, towing)}</>
+            ? <YourMove>{turnPrompt(me?.phase, me?.roll ?? null, towing)}</YourMove>
             // `round` is 1-based from the grid (§6a's startup round is round
             // one), so it is printed as it stands: a screen that added one
             // would call the start "round 2" while the turn sheet, the log and
