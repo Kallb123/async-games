@@ -12,6 +12,7 @@
 // corner never gets described two different ways.
 import type { IRecapAdapter, IGameEvent, IRecapSummary, IRecapTip } from "@/utils/games/recap";
 import type { ITurnSnapshot } from "@/utils/games/replay";
+import { eventBase } from "@/utils/games/recapEvents";
 import type { IGameCommand, ICommandOutcome } from "@/utils/apiModels/GameLogic";
 import type { IRaceCarsSpecificGameStateResponse } from "./apiModels";
 import type { IRaceCarsArrivalOutcome, IRaceCarsStartOutcome } from "./RaceCarsLogic";
@@ -101,13 +102,7 @@ function toEvents(
         && command.className !== "RaceCarsSlipstream") return [];
 
     const name = command.senderUsername;
-    const base = {
-        id: command.id,
-        commandId: command.id,
-        timestamp: command.timestamp,
-        actorId: command.senderId,
-        actorUsername: name,
-    };
+    const base = eventBase(command);
 
     const prevState = state(prev);
     const nextState = state(next);
