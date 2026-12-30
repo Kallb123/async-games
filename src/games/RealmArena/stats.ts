@@ -10,7 +10,7 @@ import { ruleValuesOf, rulesetOf, type RulesContext } from "./rulesets";
 import { DEFAULT_CLIMB } from "@/utils/games/battlefield/pathfinding";
 import { FULL_HEIGHT } from "@/utils/games/battlefield/terrain";
 import { pluralize } from "@/utils/ui/text";
-import { kitOf, loadoutPoolOf, ITEM_IDS, STRIKING_ABILITIES, type Ability, type AbilityId, type EffectId, type CharacterId, type Item, type ItemId, type OptionId, type Weapon } from "./characters";
+import { kitOf, loadoutPoolOf, ITEM_IDS, STRIKING_ABILITIES, type Ability, type AbilityId, type Effect, type EffectId, type CharacterId, type Item, type ItemId, type OptionId, type Weapon } from "./characters";
 import { CHARACTER_IDS, optionsFor, unlockNote } from "./roster";
 import { ROLL_SIDES, sightOf } from "./rules";
 
@@ -113,24 +113,28 @@ const ONCE = "Once";
 /** The cooldown of something used once a turn, whatever else: the Cleric's Heal. */
 const PER_TURN = "1/turn";
 
+/** What an effect does each turn, in a few words: "1 damage a turn", "+1 armour". Undefined for one that only has its name. */
+function effectDoes(id: EffectId, effect: Effect, context?: RulesContext): string | undefined {
+    if (id === "slowed") return "half movement";
+    if ("damage" in effect) return `${effect.damage} damage a turn`;
+    if ("ap" in effect) return `${effect.ap} AP next turn`;
+    if ("hitBonus" in effect) return `+${effect.hitBonus}% to hit it`;
+    if (effect.movementFactor) return `${effect.movementFactor}× movement`;
+    if (effect.apModifier) return `${effect.apModifier} AP per turn`;
+    if (effect.armour) return `+${effect.armour} armour`;
+    if (effect.damageBonus) return `+${effect.damageBonus} damage per hit`;
+    if (effect.abilityDamageBonus) return `+${effect.abilityDamageBonus} ability damage per hit`;
+    if (effect.cover) return `${effect.cover} cover`;
+    if (id === "hunkered") return "double cover against shots";
+    if (id === "shieldWall") return rulesetOf(context).ABILITIES.shieldWall!.description;
+    return undefined;
+}
+
 /** What an effect does, in a line: "Burning: 1 damage a turn, 2 turns". */
 export function effectLine(effect: EffectId, context?: RulesContext, remaining?: number): string {
-    const { EFFECTS } = rulesetOf(context);
-    const { name, count, ...rest } = EFFECTS[effect]!;
-    const what = effect === "slowed" ? "half movement"
-        : "damage" in rest ? `${rest.damage} damage a turn`
-        : "ap" in rest ? `${rest.ap} AP next turn`
-        : "hitBonus" in rest ? `+${rest.hitBonus}% to hit it`
-        : rest.movementFactor ? `${rest.movementFactor}× movement`
-        : rest.apModifier ? `${rest.apModifier} AP per turn`
-        : rest.armour ? `+${rest.armour} armour`
-        : rest.damageBonus ? `+${rest.damageBonus} damage per hit`
-        : rest.abilityDamageBonus ? `+${rest.abilityDamageBonus} ability damage per hit`
-        : rest.cover ? `${rest.cover} cover`
-        : effect === "hunkered" ? "double cover against shots"
-        : effect === "shieldWall" ? rulesetOf(context).ABILITIES.shieldWall!.description
-        : undefined;
-    return `${name}${what ? `: ${what}` : ""}, ${pluralize(remaining ?? count, "turn")}`;
+    const described = rulesetOf(context).EFFECTS[effect]!;
+    const what = effectDoes(effect, described, context);
+    return `${described.name}${what ? `: ${what}` : ""}, ${pluralize(remaining ?? described.count, "turn")}`;
 }
 
 /**
@@ -160,16 +164,28 @@ function weaponStats(weapon: Weapon, kind: string, key: string, context?: RulesC
     return { key, name: weapon.name, kind, ap: `${ruleValuesOf(context).ATTACK_AP}`, damage: `${weapon.damage}`, ...weaponReach(weapon, 0, context), cooldown: NONE, extras };
 }
 
+/** How far an ability that isn't a strike or a shot reaches, by how it's used. */
+const REACH_RANGE: Readonly<Record<Exclude<AbilityUse["reach"], "weapon">, (ability: Ability) => string>> = {
+    next: () => NEXT_TO,
+    aimed: ability => `${ability.range}`,
+    move: () => "A move",
+    self: () => "Self",
+};
+
+/** How often an ability can be used: passive, once, once a turn, or its cooldown in turns. */
+function cooldownOf(ability: Ability): string {
+    if (ability.passive) return "Passive";
+    if (ability.oncePerBattle) return ONCE;
+    if (ability.oncePerTurn) return PER_TURN;
+    return ability.cooldown > 0 ? `${ability.cooldown}` : NONE;
+}
+
 function abilityStats(id: AbilityId, weapon: Weapon, kind: string, key: string = id, context?: RulesContext): ActionStats {
     const { ABILITIES } = rulesetOf(context);
     const ability: Ability = ABILITIES[id]!;
     const { reach, note } = ABILITY_USE[id];
     const strikes = reach === "weapon";
-    const range = strikes ? weaponReach(weapon, 0, context).range
-        : reach === "next" ? NEXT_TO
-        : reach === "aimed" ? `${ability.range}`
-        : reach === "move" ? "A move"
-        : "Self";
+    const range = strikes ? weaponReach(weapon, 0, context).range : REACH_RANGE[reach](ability);
     // A strike or a shot is at the weapon's odds; anything else that lands on
     // someone — a fireball, a mark — never rolls.
     const hit = strikes || STRIKING_ABILITIES.has(id) ? weaponReach(weapon, ability.hitBonus, context).hit
@@ -178,7 +194,7 @@ function abilityStats(id: AbilityId, weapon: Weapon, kind: string, key: string =
         key, name: ability.name, kind, ap: ability.passive ? NONE : `${ability.ap}`,
         damage: `${ability.damage ?? (strikes ? weapon.damage : NONE)}`,
         range, hit,
-        cooldown: ability.passive ? "Passive" : ability.oncePerBattle ? ONCE : ability.oncePerTurn ? PER_TURN : ability.cooldown > 0 ? `${ability.cooldown}` : NONE,
+        cooldown: cooldownOf(ability),
         extras: extrasOf(context, ability, strikes && weapon.kind === "ranged", typeof note === "function" ? note(ability) : note,
             reach === "move" ? `${ability.ap} AP for each AP a move would cost` : undefined),
         description: ability.description,
