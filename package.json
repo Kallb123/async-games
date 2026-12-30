@@ -26,7 +26,8 @@
     "ra-balance": "tsx scripts/realmarena-balance.ts",
     "ra-bench": "tsx bench/realmarena/run.ts",
     "ra-bench:fixture": "tsx bench/realmarena/fixture.ts",
-    "performance:budget": "node scripts/check-performance-budget.mjs"
+    "performance:budget": "node scripts/check-performance-budget.mjs",
+    "complexity": "tsx scripts/complexity.ts"
   },
   "dependencies": {
     "@capacitor/android": "^9.2.0",
