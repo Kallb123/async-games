@@ -3,7 +3,7 @@ import { use, useEffect, useMemo, useRef, useState } from "react";
 import { usePathname } from "next/navigation";
 import { FcmTokenComp } from "@/components/FirebaseForeground";
 import { uuidString } from "@/utils/apiModels/GameDataApi";
-import type { IRealmArenaGameDataResponse, IRealmArenaSpecificGameStateResponse, IRealmArenaStepOutcome, RealmArenaPartState } from "@/games/RealmArena/apiModels";
+import type { IRealmArenaGameDataResponse, IRealmArenaSpecificGameStateResponse, IRealmArenaStepOutcome } from "@/games/RealmArena/apiModels";
 import type { AimFollow, Playback } from "@/games/RealmArena/components/RealmArenaBoard";
 import RealmArenaPlayBoard from "@/games/RealmArena/components/RealmArenaPlayBoard";
 import RealmArenaFighterCard from "@/games/RealmArena/components/RealmArenaFighterCard";
@@ -16,14 +16,16 @@ import RealmArenaUnits from "@/games/RealmArena/components/RealmArenaUnits";
 import { guide as realmArenaGuide } from "@/games/RealmArena/guide";
 import { tutorial as realmArenaTutorial } from "@/games/RealmArena/tutorial";
 import { useMusterDraft } from "@/games/RealmArena/useMusterDraft";
+import { useOwnPlayback } from "@/games/RealmArena/useOwnPlayback";
+import { useReviewParts } from "@/games/RealmArena/useReviewParts";
 import { enemyNameOf, RA_SOLO_PARAM, REALM_ONLY } from "@/games/RealmArena/characters";
 import { rematchFlag } from "@/utils/ui/rematch";
 import RealmArenaRallySheet, { rallyTarget } from "@/games/RealmArena/components/RealmArenaRallySheet";
 import type { RallyAction } from "@/games/RealmArena/rally";
 import { reachAfter, useTurnDraft } from "@/games/RealmArena/useTurnDraft";
 import { battlefieldOf } from "@/games/RealmArena/maps";
-import { canAct, allied, armouredTeam, battleFrom, centreHolders, ENEMY_SIDE, isStanding, isStructure, isWarband, maxHpOf, SHRINE_OWNER, shrineOf, sideScore, squadHp, stoutTeam, TEAM_SIDE, warbandsFor, type Action, type BattleEvent, type Fighter } from "@/games/RealmArena/rules";
-import { actionFollow, battleCues, centreInSight, endOf, coopColourOf, ENEMY_COLOUR, fighterName, foundBy, friendlySquares, isFollowedPart, isUnplaced, partFollow, partLabel, reviewParts, STEP_BEAT_MS, STEP_MIN_MS, TEAM_COLOUR, TEAM_NAME, unseenSquares, rallyLineOf, waveLineOf, withPartState } from "@/games/RealmArena/ui";
+import { canAct, allied, armouredTeam, battleFrom, centreHolders, ENEMY_SIDE, isStanding, isStructure, isWarband, maxHpOf, SHRINE_OWNER, shrineOf, sideScore, squadHp, stoutTeam, TEAM_SIDE, warbandsFor, type Action, type BattleEvent, type BattleState, type Fighter } from "@/games/RealmArena/rules";
+import { actionFollow, battleCues, centreInSight, coopColourOf, ENEMY_COLOUR, fighterName, foundBy, friendlySquares, isFollowedPart, isUnplaced, partFollow, partLabel, reviewParts, TEAM_COLOUR, TEAM_NAME, unseenSquares, rallyLineOf, waveLineOf, withPartState } from "@/games/RealmArena/ui";
 import type { IRealmArenaOutcome } from "@/games/RealmArena/RealmArenaLogic";
 import type { ICommandResponse } from "@/app/api/game/command/route";
 import TurnNavControls from "@/components/games/TurnNavControls";
@@ -53,24 +55,81 @@ import { abandonedGameStatus, finishedGameCopy, isPlayersTurn, nameForUserId, sc
 import { capitalise } from "@/utils/ui/text";
 import { computerHoldsTurn } from "@/utils/games/computerTurns";
 
-/** The viewer's own action or End turn played over the board as it comes back: one playback, or a co-op End turn's parts one after another (`index`), resting a beat between (`rested`). */
-interface OwnPlayback {
-    playbacks: { playback: Playback; follow: AimFollow | ReturnType<typeof actionFollow>; state?: RealmArenaPartState }[];
-    index: number;
-    rested: boolean;
-}
-
-/** The viewer's own playback once the board has played the one with `key`: the last let go of, an earlier part resting its beat before the next. */
-function ownPlayed(current: OwnPlayback | null, key: string): OwnPlayback | null {
-    if (current?.playbacks[current.index]?.playback.key !== key) return current;
-    return current.index >= current.playbacks.length - 1 ? null : { ...current, rested: true };
-}
-
-/** How long past its end a part of the viewer's own playback waits to be told it has played, before it is let go of anyway: room for the glide to it, however slow. */
-const OWN_STUCK_MS = 4000;
-
 /** The sender's step for a command, as a review gets it (a co-op End turn's parts included), when the response carries one. */
 const stepOf = (response: ICommandResponse): IRealmArenaStepOutcome | undefined => (response as { step?: IRealmArenaStepOutcome }).step;
+
+/** How a battle ended, as the title's subtitle and the finish banner both tell it. */
+interface BattleEnding {
+    abandoned: ReturnType<typeof abandonedGameStatus>;
+    coop: boolean;
+    teamWon: boolean;
+    /** A co-op battle's ending, in the words every co-op result uses (§29.5). */
+    teamEnding: (endDetail?: string) => string | null;
+    currentUserWon: boolean;
+    winnerName: string;
+}
+
+/** The line under the title: how the battle ended, or whose muster or move it is and the round. */
+function subtitleOf(
+    gs: Pick<IRealmArenaSpecificGameStateResponse, "round" | "battleRounds"> | undefined,
+    ending: BattleEnding,
+    turn: { complete: boolean; mustering: boolean; isMyTurn: boolean; currentTurnName: string; mover: string; warbandMoving: boolean },
+): React.ReactNode {
+    if (!gs) return 'Loading…';
+    if (ending.abandoned) return ending.abandoned.subtitle;
+    if (turn.complete && ending.coop) return `${ending.teamWon ? '🏆 ' : ''}${ending.teamEnding()}`;
+    if (turn.complete) return ending.currentUserWon ? '🏆 You won!' : `${ending.winnerName} won`;
+    if (turn.mustering) return turn.isMyTurn ? <><span className="ag-hi">Your move</span> · muster your squad</> : <>{turn.currentTurnName} is mustering</>;
+    const round = `round ${gs.round} of ${gs.battleRounds}`;
+    if (turn.isMyTurn) return <><span className="ag-hi">Your move</span> · {round}</>;
+    return turn.warbandMoving ? <>{turn.mover} is moving… · {round}</> : <>{turn.mover}&apos;s move · {round}</>;
+}
+
+/** What the finish banner says once the battle is over. */
+function finishMessageOf(ending: BattleEnding, endDetail: string | undefined): string {
+    if (ending.abandoned) return ending.abandoned.message;
+    if (ending.coop) return `${ending.teamEnding(endDetail)}${ending.teamWon ? ' 🎉' : '.'}`;
+    return ending.currentUserWon ? 'You held the field! 🎉' : `${ending.winnerName} held the field.`;
+}
+
+/**
+ * The enemy's line on the scoreboard in battle: how it stands, and in Hold Out
+ * also when its next wave comes (§30.3) and how many it brings (§30.11), or
+ * the rally the team owes.
+ */
+function enemySubOf(gs: Pick<IRealmArenaSpecificGameStateResponse, "mission" | "rally" | "round" | "nextWave">, standing: string, complete: boolean): string {
+    if (gs.mission !== 'holdOut' || complete) return standing;
+    return [standing, gs.rally ? rallyLineOf(gs.rally, gs.round) : waveLineOf(gs.nextWave, gs.round)].filter(Boolean).join(' · ');
+}
+
+/** Whom the team fights (§29.3): named from the start when the host picked it, and unknown when Random drew it. */
+function whomWeFight(solo: boolean, known: boolean, enemyName: string): string {
+    if (solo) return `You fight alone against ${known ? enemyName : 'an unknown enemy, drawn at random'}, with a warband of theirs opposite you.`;
+    return known
+        ? `You fight together against ${enemyName}, with a warband of theirs opposite each of you.`
+        : 'You fight together against an unknown enemy, drawn at random: you\'ll learn who it is when one of its characters is first seen.';
+}
+
+/** The stats under the scoreboard: the round, and how Hold Out's fight stands or who holds the centre. */
+function BattleStats({ gs, mustering, battle, centre }: { gs: IRealmArenaSpecificGameStateResponse; mustering: boolean; battle: BattleState; centre: string }) {
+    const shrine = shrineOf(battle);
+    return (
+        <div className="ag-stat-row" data-tour="ra-stats">
+            <Stat value={mustering ? 'Muster' : `${gs.round}/${gs.battleRounds}`} label={mustering ? 'Phase' : 'Round'} />
+            {gs.mission === 'holdOut' && !mustering ? <>
+                {/* Where nests produce the enemy, the nests left and the Shrine's HP (realm-arena-hold-out.md §6). */}
+                {gs.nestsLeft !== undefined ? <>
+                    <Stat value={`${gs.nestsLeft}/${gs.nestSquares?.length ?? gs.nestsLeft}`} label="Nests left" />
+                    {shrine && <Stat value={`${shrine.hp}/${maxHpOf(shrine, battle)}`} label="Shrine HP" />}
+                </> : <Stat value={gs.enemiesDefeated ?? 0} label="Enemies defeated" />}
+                <RealmArenaTeamHealth battle={battle} />
+            </> : <>
+                <Stat value={centre} label="Centre" />
+                <Stat value={gs.budget} label="Points each" />
+            </>}
+        </div>
+    );
+}
 
 /**
  * Realm Arena's board screen (docs/games/realm-arena.md §17.3 PR 5): the
@@ -141,81 +200,18 @@ export default function GameRealmArena({ params }: { params: Promise<{ gameid: u
     // The first-match welcome: the guided tour, with the guide behind it in ⋮.
     const gameIntro = useGameIntro('realmarena');
 
-    // A step with parts (a co-op End turn holding the enemy's turn) is shown
-    // one part at a time, whenever it is shown: each part's cues play over the
-    // board as it left the part before, and the board is drawn as that part
-    // left it (§26.2). Any other step is the one part. Live shows none.
-    // A part moves on once it has played: the board says so (`played`, below)
-    // and the part rests a beat. A part with nothing to play rests a moment
-    // instead, and so does the opening step, which has no parts at all. Played
-    // by hand a step's parts follow one another just the same; only its last
-    // part going by ends a step, and only auto-play moves on from that.
-    const previous = nav.previousSnapshot;
-    const stepOutcome = nav.displayedOutcome;
-    const stepFighters = nav.displayedState?.fighters;
-    const stepMap = nav.displayedState?.map ?? '';
-    const parts = useMemo(
-        () => !nav.isLive && previous ? reviewParts(stepMap, stepOutcome, previous.specificGameState, stepFighters, { still, rulesVersion: previous.specificGameState.rulesVersion }) : [],
-        [nav.isLive, previous, stepMap, stepOutcome, stepFighters, still],
-    );
-    const stepNow = `${nav.mode}:${nav.viewIndex}`;
-    const [reached, setReached] = useResettingState(0, stepNow);
-    // The playback the board has told us has played, for the step on screen
-    // only: a key left over from another step can't move this one on.
-    const [playedKey, setPlayedKey] = useResettingState<string | null>(null, stepNow);
-    const partIndex = Math.min(reached, Math.max(0, parts.length - 1));
-    const part = parts[partIndex];
-    const partKey = `step:${nav.viewIndex}:${partIndex}`;
-    const partPlays = !nav.isLive && !!part && part.cues.length > 0;
-    const lastPart = partIndex >= parts.length - 1;
-    const { playing, stepEnded, viewIndex } = nav;
-    useEffect(() => {
-        if (nav.isLive || (partPlays && playedKey !== partKey)) return;
-        const rested = setTimeout(() => {
-            if (!lastPart) setReached(partIndex + 1);
-            else if (playing) stepEnded(viewIndex);
-        }, partPlays ? STEP_BEAT_MS : STEP_MIN_MS);
-        return () => clearTimeout(rested);
-    }, [nav.isLive, partPlays, playedKey, partKey, lastPart, partIndex, playing, stepEnded, viewIndex, setReached]);
+    // The review step on screen, a part at a time (§26.2).
+    const { previous, parts, part, partIndex, partKey, partPlays, playedKey, setPlayedKey } = useReviewParts(nav, still);
     // What the viewer's own last action or End turn did, played over the board
     // as it comes back (§26.1), from where everyone stood — and the cover that
-    // stood — when it was sent. An ordinary action is one playback. A co-op
-    // End turn comes back with the warband's whole turn, and plays one part per
-    // warband action, the same as the review does: each its own playback, its
-    // own view and the board as that part left it (`state`, absent on the last,
-    // whose board is the live one), one after another (`index`), resting a beat
-    // between (`rested`, once the board has said the one on screen has played).
-    // Gone once the board says the last has played (`played`, below) — and gone
-    // on leaving live for a review, whether or not the board had played it, so
-    // coming back doesn't play it again.
+    // stood — when it was sent, a part at a time for a co-op End turn.
     // The view stays on the action itself while it plays — the target the
     // player picked, the route a move took, or whatever it touched —
     // rather than going where the selection or the board's resting view would
     // next take it, so a shot isn't played from further out than it was aimed
     // and a long walk doesn't start off the frame. That is worked out as the
     // action is sent, and goes when the playback does.
-    const [own, setOwn] = useState<OwnPlayback | null>(null);
-    // Reset during render by hand rather than by `useResettingState`: `own` is
-    // moved on with an updater (`setOwn(current => …)`), which its setter
-    // doesn't take.
-    const [ownMode, setOwnMode] = useState(nav.mode);
-    if (ownMode !== nav.mode) {
-        setOwnMode(nav.mode);
-        setOwn(null);
-    }
-    // Nor does it outlast the board: the recap screen takes the board's place,
-    // and coming back from it shouldn't play the turn the recap has just told.
-    if (recap.show && own) setOwn(null);
-    const ownNow = own?.playbacks[own.index] ?? null;
-    const ownRested = !!own?.rested;
-    const ownIndex = own?.index ?? 0;
-    useEffect(() => {
-        if (!ownRested) return;
-        const rested = setTimeout(() => {
-            setOwn(current => current && current.index === ownIndex ? { ...current, index: ownIndex + 1, rested: false } : current);
-        }, STEP_BEAT_MS);
-        return () => clearTimeout(rested);
-    }, [ownRested, ownIndex]);
+    const { ownNow, setOwn, played: ownPlayedKey } = useOwnPlayback(nav.mode, recap.show);
     // What the part playing left on the board, over the snapshot's own, so the
     // board, the units, the scores and the stats all agree with what plays —
     // live, the part of the viewer's own End turn on screen.
@@ -351,20 +347,9 @@ export default function GameRealmArena({ params }: { params: Promise<{ gameid: u
     // is let go — or, of a co-op End turn's parts, one that rests its beat before
     // the next; in a review, it is the part on screen, which then rests its beat.
     const played = (key: string) => {
-        if (nav.isLive) setOwn(current => ownPlayed(current, key));
+        if (nav.isLive) ownPlayedKey(key);
         else setPlayedKey(key);
     };
-    // A part the board never says has played — a view that never lands, say —
-    // is let go of anyway, a while after it should have ended, so the turn's
-    // controls, hidden while a part of the viewer's own End turn plays, can't
-    // stay hidden.
-    const ownKey = ownNow?.playback.key;
-    const ownEnd = ownNow ? endOf(ownNow.playback.cues) : 0;
-    useEffect(() => {
-        if (!ownKey) return;
-        const stuck = setTimeout(() => setOwn(current => ownPlayed(current, ownKey)), ownEnd + OWN_STUCK_MS);
-        return () => clearTimeout(stuck);
-    }, [ownKey, ownEnd]);
     const act = (action: Action) => {
         const command = new RealmArenaAct();
         command.action = action;
@@ -474,30 +459,14 @@ export default function GameRealmArena({ params }: { params: Promise<{ gameid: u
     // scrolled to below the one (`scroll-margin-top`) and above the other.
     const boardRef = useScrollIntoViewOnOpen(nav.playing && !!gs);
 
-    let subtitle: React.ReactNode = 'Loading…';
-    if (gs) {
-        if (abandoned) {
-            subtitle = abandoned.subtitle;
-        } else if (complete && coop) {
-            subtitle = `${teamWon ? '🏆 ' : ''}${teamEnding()}`;
-        } else if (complete) {
-            subtitle = currentUserWon ? '🏆 You won!' : `${winnerName} won`;
-        } else if (mustering) {
-            subtitle = isMyTurn
-                ? <><span className="ag-hi">Your move</span> · muster your squad</>
-                : <>{currentTurnName} is mustering</>;
-        } else {
-            const round = `round ${gs.round} of ${gs.battleRounds}`;
-            // A warband isn't a player in the directory, and a random enemy
-            // stays "the enemy" until it is seen, so it is named by `enemyName`.
-            const mover = isWarband(currentTurn) ? capitalise(enemyName) : currentTurnName;
-            subtitle = isMyTurn
-                ? <><span className="ag-hi">Your move</span> · {round}</>
-                : nav.isLive && liveWarbandTurn
-                    ? <>{mover} is moving… · {round}</>
-                    : <>{mover}&apos;s move · {round}</>;
-        }
-    }
+    const ending: BattleEnding = { abandoned, coop, teamWon, teamEnding, currentUserWon, winnerName };
+    const subtitle = subtitleOf(gs, ending, {
+        complete, mustering, isMyTurn, currentTurnName,
+        // A warband isn't a player in the directory, and a random enemy
+        // stays "the enemy" until it is seen, so it is named by `enemyName`.
+        mover: isWarband(currentTurn) ? capitalise(enemyName) : currentTurnName,
+        warbandMoving: nav.isLive && liveWarbandTurn,
+    });
 
     // Until every squad has mustered, nothing about anyone's squad is on the
     // wire but the viewer's own (§17.2), so the strip says only who has.
@@ -549,7 +518,7 @@ export default function GameRealmArena({ params }: { params: Promise<{ gameid: u
             id: ENEMY_SIDE,
             name: capitalise(enemyName),
             color: ENEMY_COLOUR,
-            sub: mustering ? 'musters last' : gs.mission === 'holdOut' && !complete ? [enemyStanding, gs.rally ? rallyLineOf(gs.rally, gs.round) : waveLineOf(gs.nextWave, gs.round)].filter(Boolean).join(' · ') : enemyStanding,
+            sub: mustering ? 'musters last' : enemySubOf(gs, enemyStanding, complete),
             score: sideScore(battle, scores, ENEMY_SIDE),
         },
     ] : seatOrder.map(userId => ({
@@ -574,7 +543,6 @@ export default function GameRealmArena({ params }: { params: Promise<{ gameid: u
         breakTheBrood: gs?.nestsLeft !== undefined,
     }, { active: nav.isLive && !complete });
 
-    const shrine = shrineOf(shownBattle);
     const holders = centreHolders(battle);
     // In fog of war, nobody seen there isn't nobody there (§27).
     const centre = holders.length === 0 ? (centreInSight(battle, myUserId) ? 'Empty' : 'Unseen') : holders.length > 1 ? 'Contested' : capitalise(playerName(holders[0]));
@@ -631,29 +599,11 @@ export default function GameRealmArena({ params }: { params: Promise<{ gameid: u
 
             {scoreEntries.length > 0 && <GameScoreboard entries={scoreEntries} />}
 
-            {gs && (
-                <div className="ag-stat-row" data-tour="ra-stats">
-                    <Stat value={mustering ? 'Muster' : `${gs.round}/${gs.battleRounds}`} label={mustering ? 'Phase' : 'Round'} />
-                    {gs.mission === 'holdOut' && !mustering ? <>
-                        {/* Where nests produce the enemy, the nests left and the Shrine's HP (realm-arena-hold-out.md §6). */}
-                        {gs.nestsLeft !== undefined ? <>
-                            <Stat value={`${gs.nestsLeft}/${gs.nestSquares?.length ?? gs.nestsLeft}`} label="Nests left" />
-                            {shrine && <Stat value={`${shrine.hp}/${maxHpOf(shrine, shownBattle)}`} label="Shrine HP" />}
-                        </> : <Stat value={gs.enemiesDefeated ?? 0} label="Enemies defeated" />}
-                        <RealmArenaTeamHealth battle={shownBattle} />
-                    </> : <>
-                        <Stat value={centre} label="Centre" />
-                        <Stat value={gs.budget} label="Points each" />
-                    </>}
-                </div>
-            )}
+            {gs && <BattleStats gs={gs} mustering={mustering} battle={shownBattle} centre={centre} />}
 
             {complete && (
                 <GameFinishBanner
-                    message={abandoned
-                        ? abandoned.message
-                        : coop ? `${teamEnding(gameData?.endDetail)}${teamWon ? ' 🎉' : '.'}`
-                        : currentUserWon ? 'You held the field! 🎉' : `${winnerName} held the field.`}
+                    message={finishMessageOf(ending, gameData?.endDetail)}
                     gameId={gameId}
                     gameUrl="realmarena"
                     usernameList={usernameList}
@@ -768,13 +718,7 @@ export default function GameRealmArena({ params }: { params: Promise<{ gameid: u
                         the host picked it, and unknown when Random drew it. */}
                     {mustering && coop && (
                         <div className="ag-section">
-                            <p className="ag-hint ag-hint--tight">
-                                {solo
-                                    ? `You fight alone against ${gs.enemy ? enemyName : 'an unknown enemy, drawn at random'}, with a warband of theirs opposite you.`
-                                    : gs.enemy
-                                    ? `You fight together against ${enemyName}, with a warband of theirs opposite each of you.`
-                                    : 'You fight together against an unknown enemy, drawn at random: you\'ll learn who it is when one of its characters is first seen.'}
-                            </p>
+                            <p className="ag-hint ag-hint--tight">{whomWeFight(solo, !!gs.enemy, enemyName)}</p>
                         </div>
                     )}
 
