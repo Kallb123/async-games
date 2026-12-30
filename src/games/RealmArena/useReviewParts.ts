@@ -46,5 +46,5 @@ export function useReviewParts(nav: Pick<Nav, "isLive" | "previousSnapshot" | "d
         }, partPlays ? STEP_BEAT_MS : STEP_MIN_MS);
         return () => clearTimeout(rested);
     }, [isLive, partPlays, playedKey, partKey, lastPart, partIndex, playing, stepEnded, viewIndex, setReached]);
-    return { previous, parts, part, partIndex, partKey, partPlays, playedKey, setPlayedKey };
+    return { parts, part, partIndex, partKey, partPlays, playedKey, setPlayedKey };
 }

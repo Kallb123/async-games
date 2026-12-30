@@ -201,7 +201,8 @@ export default function GameRealmArena({ params }: { params: Promise<{ gameid: u
     const gameIntro = useGameIntro('realmarena');
 
     // The review step on screen, a part at a time (§26.2).
-    const { previous, parts, part, partIndex, partKey, partPlays, playedKey, setPlayedKey } = useReviewParts(nav, still);
+    const { parts, part, partIndex, partKey, partPlays, playedKey, setPlayedKey } = useReviewParts(nav, still);
+    const previous = nav.previousSnapshot;
     // What the viewer's own last action or End turn did, played over the board
     // as it comes back (§26.1), from where everyone stood — and the cover that
     // stood — when it was sent, a part at a time for a co-op End turn.
@@ -211,7 +212,7 @@ export default function GameRealmArena({ params }: { params: Promise<{ gameid: u
     // next take it, so a shot isn't played from further out than it was aimed
     // and a long walk doesn't start off the frame. That is worked out as the
     // action is sent, and goes when the playback does.
-    const { ownNow, setOwn, played: ownPlayedKey } = useOwnPlayback(nav.mode, recap.show);
+    const { ownNow, start: startOwn, clear: clearOwn, played: ownPlayedKey } = useOwnPlayback(nav.mode, recap.show);
     // What the part playing left on the board, over the snapshot's own, so the
     // board, the units, the scores and the stats all agree with what plays —
     // live, the part of the viewer's own End turn on screen.
@@ -335,12 +336,12 @@ export default function GameRealmArena({ params }: { params: Promise<{ gameid: u
                         state: part.state,
                     };
                 });
-            return setOwn(entries.length > 0 ? { playbacks: entries, index: 0, rested: false } : null);
+            return startOwn(entries);
         }
         const cues = battleCues(field, events, fighters, after, { still, rulesVersion: gs?.rulesVersion });
-        if (cues.length === 0) return setOwn(null);
+        if (cues.length === 0) return clearOwn();
         const to = picked ?? actionFollow(field, events, fighters, after, `play:${key}`, still);
-        setOwn({ playbacks: [{ playback: { key, cues, events, field, before: fighters }, follow: to }], index: 0, rested: false });
+        startOwn([{ playback: { key, cues, events, field, before: fighters }, follow: to }]);
     };
     // The board has played the playback with this key through to its end (the
     // view's glide to it included): live, that is the viewer's own action, which
@@ -388,7 +389,7 @@ export default function GameRealmArena({ params }: { params: Promise<{ gameid: u
     // What the undone action did is no longer what happened, so its results go too.
     const undo = () => submitCommand(new RealmArenaUndo(), () => {
         setLastEvents([]);
-        setOwn(null);
+        clearOwn();
     }, 'undo');
     // A tap on a character aims the action lined up, when it can; otherwise it selects.
     const tapFighter = (id: number) => {

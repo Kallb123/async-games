@@ -5,7 +5,7 @@ import type { AimFollow, Playback } from "./components/RealmArenaBoard";
 import { endOf, STEP_BEAT_MS, type ActionFollow } from "./ui";
 
 /** The viewer's own action or End turn played over the board as it comes back: one playback, or a co-op End turn's parts one after another (`index`), resting a beat between (`rested`). */
-export interface OwnPlayback {
+interface OwnPlayback {
     playbacks: { playback: Playback; follow: AimFollow | ActionFollow | null; state?: RealmArenaPartState }[];
     index: number;
     rested: boolean;
@@ -68,5 +68,9 @@ export function useOwnPlayback(mode: NavMode, recapShowing: boolean) {
     }, [ownKey, ownEnd]);
     /** The board has played the playback with this key through to its end: the last is let go of, an earlier part rests its beat. */
     const played = (key: string) => setOwn(current => ownPlayed(current, key));
-    return { ownNow, setOwn, played };
+    /** Plays `playbacks` one after another from the first: none at all lets go of whatever was playing. */
+    const start = (playbacks: OwnPlayback["playbacks"]) => setOwn(playbacks.length > 0 ? { playbacks, index: 0, rested: false } : null);
+    /** Lets go of whatever was playing: an undo, or an action with nothing to play. */
+    const clear = () => setOwn(null);
+    return { ownNow, start, clear, played };
 }

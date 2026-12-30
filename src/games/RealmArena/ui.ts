@@ -1713,8 +1713,8 @@ function tellThrow(t: Timeline, event: Extract<ToldEvent, { kind: "fireball" | "
     // A fireball or dynamite spreads over the 3×3, and so does a flask made to.
     const radius = item && !(t.rules.ITEMS[item] as Item).area ? 0 : 1;
     t.burst(item ? THROWN_BURST[item] : blast!.burst, event.at, land, radius);
-    t.landing = { start: land, targets: event.targets };
-    if (event.damage > 0) event.targets.forEach(target => t.hit(target, land, areaDamage(event, target), event.at));
+    if (event.damage > 0) t.caught(event, land, event.at);
+    else t.landing = { start: land, targets: event.targets };
 }
 
 /** How each kind of event an action told plays: what it draws, and when. A kind with no entry (a score, a mark) plays nothing. */
