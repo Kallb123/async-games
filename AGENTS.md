@@ -329,6 +329,13 @@ deployed, so nothing under `src/` may import from it.
   presentation": the React Compiler rules it enforces (`react-hooks/refs` and
   friends) catch real mistakes that the type checker and the build both let
   through.
+- **Every PR gets a complexity report.** CI scores the changed `src/` files
+  (cognitive and cyclomatic complexity per function, a maintainability index
+  per file) against `main` and keeps one comment on the PR saying whether it
+  makes the code more complex: more when total cognitive complexity rises by
+  over 25, or a function goes over (or gets worse while over) 15. It never
+  fails the build. Run it before pushing with `npm run complexity`, and when a
+  function lands in its "over the limit" table, split it rather than shrug.
 - **Measure a change to how Realm Arena's battlefield is drawn.** Run
   `npm run ra-bench -- --against main` before calling it faster (or no
   slower), and put its summary in the PR. It draws the real board over a

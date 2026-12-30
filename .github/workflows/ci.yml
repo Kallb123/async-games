@@ -20,13 +20,43 @@ jobs:
   checks:
     name: Checks
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Only for the complexity report's comment on the PR.
+      pull-requests: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          # A PR checks out its merge into main, whose first parent is main:
+          # the complexity report compares the two.
+          fetch-depth: 2
       - uses: actions/setup-node@v7
         with:
           node-version: '24'
           cache: 'npm'
       - run: npm ci --prefer-offline --no-audit --fund=false
+
+      # Scores how much more (or less) complex the PR makes src/ and posts it
+      # as one comment on the PR, updated in place on every push
+      # (scripts/complexity.ts). It reports and never fails the build, so a
+      # fork's PR, whose token can't comment, still goes green.
+      - name: Complexity report
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          npm run --silent complexity -- --base HEAD^1 --out complexity.md
+          cat complexity.md >> "$GITHUB_STEP_SUMMARY"
+          existing=$(gh api "repos/$REPO/issues/$PR/comments?per_page=100" \
+            --jq '[.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- complexity-report -->")))][0].id // empty')
+          if [ -n "$existing" ]; then
+            gh api -X PATCH "repos/$REPO/issues/comments/$existing" -F body=@complexity.md > /dev/null
+          else
+            gh api -X POST "repos/$REPO/issues/$PR/comments" -F body=@complexity.md > /dev/null
+          fi
 
       - name: Type check
         run: npx tsc --noEmit
