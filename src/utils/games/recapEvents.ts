@@ -55,3 +55,30 @@ export function recapStep<S>(prev: ITurnSnapshot, next: ITurnSnapshot, command: 
 export function eventsByCommand<T extends RecapStep<unknown>>(step: T, byCommand: Readonly<Record<string, (step: T) => IGameEvent[]>>): IGameEvent[] {
     return Object.hasOwn(byCommand, step.command.className) ? byCommand[step.command.className](step) : [];
 }
+
+/** Whether this step's command is the one that ended the game. */
+export const endedHere = ({ prev, next }: Pick<RecapStep<unknown>, "prev" | "next">): boolean => next.complete && !prev.complete;
+
+/** A co-op game's two endings: the row type of each, the line for a win, and the line for a loss its history doesn't explain. */
+export interface CoopEndings {
+    winType: string;
+    winTitle: string;
+    lossType: string;
+    lossTitle: string;
+}
+
+/**
+ * The row for a co-op game ending, whichever command ended it, about the whole
+ * `team`: a loss reads the game's own last history line, which says how it was
+ * lost.
+ */
+export function coopEndingEvent({ next, command, base }: Pick<RecapStep<unknown>, "next" | "command" | "base">, won: boolean, endings: CoopEndings, team: string[]): IGameEvent {
+    return {
+        ...base,
+        id: `${command.id}:ending`,
+        type: won ? endings.winType : endings.lossType,
+        glyph: won ? "🎉" : "💀",
+        title: won ? endings.winTitle : (next.history[0]?.text ?? endings.lossTitle),
+        affectedIds: team,
+    };
+}

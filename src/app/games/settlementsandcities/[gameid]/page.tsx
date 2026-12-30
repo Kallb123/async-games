@@ -7,7 +7,7 @@ import { uuidString } from "@/utils/apiModels/GameDataApi";
 import type { ISACGameDataResponse, ISACSpecificGameStateResponse } from "@/games/SettlementsAndCities/apiModels";
 import { BOARD_TOPOLOGY, NO_RESOURCES, SAC_RESOURCES, calculateLongestRoad, isValidSettlementVertex, isValidSetupRoadEdge, legalRoadEdges } from "@/games/SettlementsAndCities/board";
 import { SAC_EXPANSION_IDS, enabledExpansionNames, normaliseExpansions } from "@/games/SettlementsAndCities/expansions";
-import { SAC_RANDOM_TILES_PARAM, SAC_DEV_CARD_META, SAC_DEV_CARD_ORDER, SAC_RESOURCE_EMOJI, sacRollChangeParts, type SACSpotKind } from "@/games/SettlementsAndCities/ui";
+import { SAC_RANDOM_TILES_PARAM, SAC_DEV_CARD_META, SAC_DEV_CARD_ORDER, SAC_RESOURCE_EMOJI, sacCardTotal, sacRollChangeParts, type SACSpotKind } from "@/games/SettlementsAndCities/ui";
 import SettlementsAndCitiesBoard from "@/games/SettlementsAndCities/components/SettlementsAndCitiesBoard";
 import SettlementsAndCitiesActions, { SACBoardMode } from "@/games/SettlementsAndCities/components/SettlementsAndCitiesActions";
 import SACTradeOffers from "@/games/SettlementsAndCities/components/SACTradeOffers";
@@ -76,11 +76,14 @@ const PLACEMENTS: Partial<Record<SACBoardMode, (gs: SACState, me: string) => Pla
     moveRobber: (gs) => ({ hexes: (gs.hexes ?? []).map((_, hid) => hid).filter(hid => hid !== gs.robberHexIndex) }),
 };
 
-/** The spots lit for a tap: none at all unless `gs` is given, i.e. the board takes taps. */
-function placementsFor(gs: SACState | undefined, mode: SACBoardMode, me: string) {
-    const found = (gs && PLACEMENTS[mode]?.(gs, me)) ?? {};
+/** The spots lit for a tap in `mode`. */
+function placementsFor(gs: SACState, mode: SACBoardMode, me: string) {
+    const found = PLACEMENTS[mode]?.(gs, me) ?? {};
     return { vertices: new Set(found.vertices), edges: new Set(found.edges), hexes: new Set(found.hexes) };
 }
+
+/** Nothing lit: the board isn't taking taps. Shared, and never changed. */
+const NO_PLACEMENTS = { vertices: new Set<number>(), edges: new Set<number>(), hexes: new Set<number>() };
 
 type SpotCommand<K extends string> = new () => IGameCommand & Record<K, number>;
 
@@ -224,15 +227,13 @@ function rollSublineOf(gs: SACState, rollParts: string[]): string {
     ].filter(Boolean).join(' · ');
 }
 
-const cardCount = (cards: Record<string, number> | undefined) => cards ? Object.values(cards).reduce((s, n) => s + n, 0) : 0;
-
 // ── Your hand ────────────────────────────────────────────────────────────
 function YourHand({ gs, me }: { gs: SACState; me: string }) {
     const mine = gs.playerStates?.[me];
     if (!mine) return null;
     const devCards = gs.playerDevCards?.[me];
     const newDevCards = gs.playerNewDevCards?.[me];
-    const devCount = cardCount(devCards);
+    const devCount = sacCardTotal(devCards);
     return (
         <div className="ag-hand" data-tour="sac-hand">
             <div className="ag-hand-head">
@@ -253,7 +254,7 @@ function YourHand({ gs, me }: { gs: SACState; me: string }) {
                 })}
             </div>
 
-            {(devCount > 0 || cardCount(newDevCards) > 0) && (
+            {(devCount > 0 || sacCardTotal(newDevCards) > 0) && (
                 <div className="ag-hand-devs">
                     {SAC_DEV_CARD_ORDER.map(card => {
                         const meta = SAC_DEV_CARD_META[card];
@@ -356,7 +357,7 @@ export default function GameSettlementsAndCities({ params }: { params: Promise<{
     // While a placement is in flight the board goes quiet — the only thing left
     // lit is the pending spot, wearing the piece it's about to become.
     const takesTaps = isMyTurn && !complete && !submitting;
-    const valid = placementsFor(takesTaps ? gs : undefined, boardMode, myUserId);
+    const valid = takesTaps && gs ? placementsFor(gs, boardMode, myUserId) : NO_PLACEMENTS;
 
     // Board click handlers
     const handleVertexClick = (vertexId: number) => {

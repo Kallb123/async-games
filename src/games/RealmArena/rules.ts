@@ -37,7 +37,7 @@ import {
     afflictionsOf, factionOf, isCharacterId, isItemId, isOptionId, isPoolEntry, kitOf, LINE_COOP_MAX, loadoutOf, loadoutPoolOf, squadPoints,
     type Ability, type AbilityId, type Affliction, type CharacterId, type Difficulty, type Effect, type EffectId, type Faction, type FactionId, type Item, type ItemId, type OptionId, type PlayerCount, type Weapon, type WaveTheme,
 } from "./characters";
-import { currentRuleset, ruleValuesOf, rulesetOf, type RulesContext } from "./rulesets";
+import { currentRuleset, ruleValuesOf, rulesetOf, type RealmArenaRuleset, type RulesContext } from "./rulesets";
 import type { HoldOutDifficulty } from "./ruleValues";
 import { addTally, NO_TALLY, type Ranks, type Tally } from "./mastery";
 
@@ -763,21 +763,24 @@ function coverAbilities(state: RulesContext): { auras: [AbilityId, Ability][]; r
     return known;
 }
 
-/**
- * Offers `target` whatever cover `giver`'s auras give it, through `offer`;
- * true once that is full cover, when no other giver need be asked.
- */
-function offerAuras(state: BattleState, giver: Fighter, target: Fighter, offer: (cover: Cover | undefined, source: AbilityId) => boolean): boolean {
+/** The best cover `giver`'s auras give `target`, the first of them on a tie; undefined if they give none. */
+function giverCover(state: BattleState, giver: Fighter, target: Fighter): Shelter | undefined {
     // Only the target and those next to it can give it cover. Every shot's
     // odds ask, so the cheap test goes first: an aura reaching enemies
     // would otherwise weigh every character on the field (§29.7).
     const self = giver.id === target.id;
-    if (!self && !isNeighbour(state.field, giver.square, target.square)) return false;
-    if (!isCombatant(giver, state)) return false;
+    if (!self && !isNeighbour(state.field, giver.square, target.square)) return undefined;
+    if (!isCombatant(giver, state)) return undefined;
     const { auras, reachesEnemies } = coverAbilities(state);
     const friendly = allied(state, giver.owner, target.owner);
-    if (!friendly && !reachesEnemies) return false;
-    return auras.some(([id, ability]) => auraCovers(state, giver, target, id, ability, friendly) && offer(ability.cover, id));
+    if (!friendly && !reachesEnemies) return undefined;
+    let best: Shelter | undefined;
+    for (const [id, ability] of auras) {
+        if (!auraCovers(state, giver, target, id, ability, friendly)) continue;
+        best = shelterOver(best, { cover: ability.cover!, ability: id });
+        if (best.cover === "full") break;
+    }
+    return best;
 }
 
 /** Whether `giver`'s aura `id` covers `target` now: one it holds and has up, that reaches an enemy if `target` is one, and in its sight. */
@@ -788,21 +791,26 @@ function auraCovers(state: BattleState, giver: Fighter, target: Fighter, id: Abi
     return giver.id === target.id ? !!ability.coverAffectsSelf : canSee(state.field, giver.square, target.square);
 }
 
-function temporaryProtection(state: BattleState, target: Fighter): { cover: Cover; ability?: AbilityId } {
-    const best: { cover: Cover; ability?: AbilityId } = { cover: "none", ability: undefined };
-    /** Takes `next` if it's better than the best so far; true once the best is full cover. */
-    const offer = (next: Cover | undefined, source?: AbilityId) => {
-        if (next && COVER_RANK[next] > COVER_RANK[best.cover]) {
-            best.cover = next;
-            best.ability = source;
-        }
-        return COVER_RANK[best.cover] === 2;
-    };
+/** Cover and the aura it came from, if it came from one. */
+type Shelter = { cover: Cover; ability?: AbilityId };
+
+/** `next` if it gives better cover than `best` (or there's no `best` yet), else `best`. */
+const shelterOver = (best: Shelter | undefined, next: Shelter): Shelter =>
+    !best || COVER_RANK[next.cover] > COVER_RANK[best.cover] ? next : best;
+
+function temporaryProtection(state: BattleState, target: Fighter): Shelter {
+    let best: Shelter = { cover: "none", ability: undefined };
     // Most catalogues have no effect that covers: every shot's odds ask.
-    if (effectsCarrying(state).has("cover")) for (const [, effect] of activeEffects(target, state)) offer(effect.cover);
+    if (effectsCarrying(state).has("cover")) {
+        for (const [, effect] of activeEffects(target, state)) if (effect.cover) best = shelterOver(best, { cover: effect.cover, ability: undefined });
+    }
     // A structure takes no shelter from anyone next to it (§39.7).
-    if (COVER_RANK[best.cover] === 2 || isStructure(target, state)) return best;
-    for (const giver of state.fighters) if (offerAuras(state, giver, target, offer)) break;
+    if (best.cover === "full" || isStructure(target, state)) return best;
+    for (const giver of state.fighters) {
+        const given = giverCover(state, giver, target);
+        if (given) best = shelterOver(best, given);
+        if (best.cover === "full") break;
+    }
     return best;
 }
 
@@ -1893,7 +1901,7 @@ function resolver(state: BattleState, roll: Roll) {
  * `moved` segments broken by the reactions, so a replay can play it in order.
  * The mover turns to face each step it takes, so it ends facing its last.
  */
-function walk(state: BattleState, run: ReturnType<typeof resolver>, mover: Fighter, path: Square[], sneaking: boolean, withoutReactions: boolean) {
+function walk(state: BattleState, run: Run, mover: Fighter, path: Square[], sneaking: boolean, withoutReactions: boolean) {
     const { REACTION_COST } = ruleValuesOf(state);
     const reactions = withoutReactions ? [] : reactionsTo(state, mover, path);
     let from = 0;
@@ -1919,25 +1927,36 @@ function walk(state: BattleState, run: ReturnType<typeof resolver>, mover: Fight
     moveTo(path.length - 1);
 }
 
-/** What each kind of action is handed as `act` plays it out: the battle, who acts, the action, what `check` allowed, and the resolver it runs on. */
+/** The resolver an action, a turn boundary or a reaction plays out on. */
+type Run = ReturnType<typeof resolver>;
+
+/** What each kind of action is handed as `act` plays it out: the battle and its rules, who acts, the action, what `check` allowed, and the resolver it runs on. */
 interface Acting<K extends Action["kind"]> {
     state: BattleState;
+    rules: RealmArenaRuleset;
     player: string;
     action: Action & { kind: K };
     actor: Fighter;
-    run: ReturnType<typeof resolver>;
+    run: Run;
     /** The AP `check` said it costs. */
     ap: number;
     roll: Roll;
 }
 
 /** An action that moves its actor along a path: anyone out of sight in the way is found and gone round (§27). */
-function performMove({ state, action, actor, run, ap }: Acting<"move" | "sneak">) {
+function performMove({ state, rules, action, actor, run, ap }: Acting<"move" | "sneak">) {
     const sneaking = action.kind === "sneak";
     const { path, found, ap: cost } = routed(state, actor, action.path, sneaking);
     actor.ap -= cost ?? ap;
     for (const enemy of found) run.events.push({ kind: "spotted", fighter: actor.id, by: enemy.id });
-    walk(state, run, actor, path, sneaking, sneaking && rulesetOf(state).ABILITIES.sneak.movesWithoutReactions === true);
+    walk(state, run, actor, path, sneaking, sneaking && rules.ABILITIES.sneak.movesWithoutReactions === true);
+}
+
+/** A melee character strikes; one that shoots, shoots, at its weapon's odds or an Aimed Shot's. */
+function performAttack({ state, action, actor, run }: Acting<"attack" | "aimedShot">) {
+    const target = run.get(action.target);
+    if (!shoots(actor, state)) run.strike(actor, target);
+    else run.shoot(actor, target, action.kind);
 }
 
 /** A shot by an ability at the weapon's usual odds: what it leaves (poison, slowed) only on a hit (§20.2). */
@@ -1946,8 +1965,8 @@ function performShot({ action, actor, run }: Acting<"poisonArrow" | "thunder" | 
 }
 
 /** A blessing on allies: Taunt and Blessing on everyone near, Focus on itself, Ward on one (§34). */
-function performBlessing({ state, action, actor, run }: Acting<"taunt" | "blessing" | "focus" | "ward">) {
-    const ability = rulesetOf(state).ABILITIES[action.kind]!;
+function performBlessing({ state, rules, action, actor, run }: Acting<"taunt" | "blessing" | "focus" | "ward">) {
+    const ability = rules.ABILITIES[action.kind]!;
     const allies = action.kind === "ward" ? [run.get(action.target)] : action.kind === "focus" ? [actor]
         : alliesWithin(state, run.fighters, actor, ability.radius);
     for (const ally of allies) run.afflict(actor, ally, ability.effect!);
@@ -1960,9 +1979,9 @@ function performBlessing({ state, action, actor, run }: Acting<"taunt" | "blessi
  * (§33.2), and a Bile Lobber's bile corrodes everyone it hits (§39.5). Then
  * the low cover it landed on is gone (§22).
  */
-function performArea({ state, action, actor, run }: Acting<"fireball" | "dynamite" | "iceBall" | "bile">) {
+function performArea({ state, rules, action, actor, run }: Acting<"fireball" | "dynamite" | "iceBall" | "bile">) {
     const kind = action.kind;
-    const ability: Ability = rulesetOf(state).ABILITIES[kind]!;
+    const ability: Ability = rules.ABILITIES[kind]!;
     const damage = ability.damage ?? 0;
     run.land(actor, areaAround(state.field, action.at), damage, ability.effect,
         targets => ({ kind, fighter: actor.id, at: action.at, targets, damage }));
@@ -1970,8 +1989,8 @@ function performArea({ state, action, actor, run }: Acting<"fireball" | "dynamit
 }
 
 /** The answer to effects: it puts out burning, and clears slowed, stunned and corroded (§20.2). */
-function performHeal({ state, action, actor, run }: Acting<"heal" | "regrowth">) {
-    run.mend(actor, run.get(action.target), rulesetOf(state).ABILITIES[action.kind]!.hp);
+function performHeal({ rules, action, actor, run }: Acting<"heal" | "regrowth">) {
+    run.mend(actor, run.get(action.target), rules.ABILITIES[action.kind]!.hp);
 }
 
 /**
@@ -1979,28 +1998,28 @@ function performHeal({ state, action, actor, run }: Acting<"heal" | "regrowth">)
  * owner's turn and nothing until their next turn if not; the points for
  * downing it stay scored (§13.5).
  */
-function performRaise({ state, player, action, actor, run }: Acting<"raise" | "runeRaise">) {
+function performRaise({ state, rules, player, action, actor, run }: Acting<"raise" | "runeRaise">) {
     const target = run.get(action.target);
     target.hp = Math.ceil(maxHpOf(target, state) / 2);
-    target.ap = target.owner === player ? rulesetOf(state).ABILITIES[action.kind]!.apOnRaise ?? 0 : 0;
+    target.ap = target.owner === player ? rules.ABILITIES[action.kind]!.apOnRaise ?? 0 : 0;
     run.events.push({ kind: "raised", fighter: actor.id, target: target.id, hp: target.hp });
 }
 
 /** Nothing: a passive ability, which `check` always refuses activating. */
-const performPassive = () => {};
+function performPassive() {}
 
 /** How each kind of action plays out, once `check` has allowed it and its AP and cooldown are spent. */
 const PERFORM: { [K in Action["kind"]]: (acting: Acting<K>) => void } = {
     move: performMove,
     sneak: performMove,
-    attack: ({ state, action, actor, run }) => strikeOrShoot(state, run, actor, run.get(action.target), action.kind),
-    aimedShot: ({ state, action, actor, run }) => strikeOrShoot(state, run, actor, run.get(action.target), action.kind),
-    leap({ state, action, actor, run }) {
+    attack: performAttack,
+    aimedShot: performAttack,
+    leap({ rules, action, actor, run }) {
         run.relocate(actor, [actor.square, action.at], action.kind);
-        for (const target of leapTargets(run.battle, actor, action.at)) run.hit(actor, run.get(target.id), rulesetOf(state).ABILITIES.leap!.damage!, action.kind);
+        for (const target of leapTargets(run.battle, actor, action.at)) run.hit(actor, run.get(target.id), rules.ABILITIES.leap!.damage!, action.kind);
     },
-    shove({ state, action, actor, run }) {
-        const target = run.get(action.target), ability = rulesetOf(state).ABILITIES.shove!;
+    shove({ rules, action, actor, run }) {
+        const target = run.get(action.target), ability = rules.ABILITIES.shove!;
         const push = shovePath(run.battle, actor, target);
         if (!run.strike(actor, target, false, ability.damage, "ability")) return;
         run.relocate(target, push.path, action.kind);
@@ -2014,7 +2033,7 @@ const PERFORM: { [K in Action["kind"]]: (acting: Acting<K>) => void } = {
     },
     poisonArrow: performShot,
     thunder: performShot,
-    bouncingArrow({ state, action, actor, run, roll }) {
+    bouncingArrow({ rules, action, actor, run, roll }) {
         const target = run.get(action.target);
         const choices = bounceTargets(run.battle, actor, target);
         if (run.shoot(actor, target, action.kind) !== "hit" || !choices.length) return;
@@ -2023,31 +2042,33 @@ const PERFORM: { [K in Action["kind"]]: (acting: Acting<K>) => void } = {
         let drawn = roll();
         while (drawn > ceiling && drawn <= ROLL_SIDES) drawn = roll();
         const chosen = choices[(drawn - 1) % choices.length];
-        run.hit(actor, run.get(chosen.id), rulesetOf(state).ABILITIES.bouncingArrow!.bounceDamage!, action.kind);
+        run.hit(actor, run.get(chosen.id), rules.ABILITIES.bouncingArrow!.bounceDamage!, action.kind);
     },
     splittingArrow({ action, actor, run }) {
         for (const id of action.targets) run.shoot(actor, run.get(id), action.kind);
     },
-    shootDodge({ state, action, actor, run }) {
+    shootDodge({ rules, action, actor, run }) {
         run.shoot(actor, run.get(action.target), action.kind);
         run.settle();
         if (!isStanding(actor)) return;
-        const { path, found } = routed(run.battle, actor, action.path, false, rulesetOf(state).ABILITIES.shootDodge!.dodge!);
+        const { path, found } = routed(run.battle, actor, action.path, false, rules.ABILITIES.shootDodge!.dodge!);
         for (const enemy of found) run.events.push({ kind: "spotted", fighter: actor.id, by: enemy.id });
         run.relocate(actor, path, action.kind);
     },
-    slashAndDash: ({ action, actor, run }) => void run.events.push({ kind: "ability", fighter: actor.id, ability: action.kind }),
+    slashAndDash({ action, actor, run }) {
+        run.events.push({ kind: "ability", fighter: actor.id, ability: action.kind });
+    },
     taunt: performBlessing,
     blessing: performBlessing,
     focus: performBlessing,
     ward: performBlessing,
     bulwark: performPassive,
     carapace: performPassive,
-    hatch({ state, player, action, actor, run }) {
+    hatch({ state, rules, player, action, actor, run }) {
         // Judged on the Queen's own view, placed on the truth: the first
         // square its side thought free that nobody hidden holds. With none
         // left the Hatch fizzles, the AP and the cooldown spent (§39.5).
-        const ability = rulesetOf(state).ABILITIES.hatch!;
+        const ability = rules.ABILITIES.hatch!;
         const view = viewOf(state, player);
         const [square] = freeSquares(run, hatchSquares(view, fighterById(view, actor.id)!));
         if (square === undefined) {
@@ -2061,14 +2082,16 @@ const PERFORM: { [K in Action["kind"]]: (acting: Acting<K>) => void } = {
         });
         run.events.push({ kind: "hatched", fighter: actor.id, target: id, at: square });
     },
-    shieldBash({ state, action, actor, run }) {
+    shieldBash({ rules, action, actor, run }) {
         // For the ability's damage, not the sword's, and stunned if it stays up (§23.2).
         // A miss stuns nobody, as a shot leaves its effect only on a hit.
-        const { ABILITIES } = rulesetOf(state);
+        const { ABILITIES } = rules;
         if (run.strike(actor, run.get(action.target), false, ABILITIES.shieldBash.damage, "ability")) run.afflict(actor, run.get(action.target), ABILITIES.shieldBash.effect);
     },
-    // For the ability's damage, not the talons' (§31.2).
-    rend: ({ state, action, actor, run }) => void run.strike(actor, run.get(action.target), false, rulesetOf(state).ABILITIES.rend.damage, "ability"),
+    rend({ rules, action, actor, run }) {
+        // For the ability's damage, not the talons' (§31.2).
+        run.strike(actor, run.get(action.target), false, rules.ABILITIES.rend.damage, "ability");
+    },
     burst({ actor, run }) {
         // Everyone next to it, friend or foe, hit and corroded; then the
         // Bloater itself is spent, downed by its own hand, which scores
@@ -2077,23 +2100,23 @@ const PERFORM: { [K in Action["kind"]]: (acting: Acting<K>) => void } = {
         run.wound(actor, actor, actor.hp);
     },
     cripplingShot: performShot,
-    huntersMark({ state, action, actor, run }) {
+    huntersMark({ rules, action, actor, run }) {
         run.events.push({ kind: "marked", fighter: actor.id, target: action.target });
-        run.afflict(actor, run.get(action.target), rulesetOf(state).ABILITIES.huntersMark.effect);
+        run.afflict(actor, run.get(action.target), rules.ABILITIES.huntersMark.effect);
     },
-    demolish({ state, action, actor, run }) {
+    demolish({ state, rules, action, actor, run }) {
         // Everyone beside the cover but the Knight, friend or foe as any
         // blast is, then the cover goes, after the damage (§22, §23.2).
-        const ability = rulesetOf(state).ABILITIES.demolish;
+        const ability = rules.ABILITIES.demolish;
         const { damage } = ability;
         run.land(actor, demolishArea(state.field, actor.square, action.at), damage, undefined,
             targets => ({ kind: "demolished", fighter: actor.id, at: action.at, targets, damage }));
         run.blast(actor, blastedBy(state.field, ability, action.at));
     },
-    hunker({ state, actor, run }) {
+    hunker({ rules, actor, run }) {
         // A stance held until its owner's next turn, so it ends this one (§13.2).
         actor.ap = 0;
-        actor.effects.hunkered = rulesetOf(state).EFFECTS.hunkered.count;
+        actor.effects.hunkered = rules.EFFECTS.hunkered.count;
         run.events.push({ kind: "hunkered", fighter: actor.id });
     },
     watch({ state, actor, run, ap }) {
@@ -2103,8 +2126,8 @@ const PERFORM: { [K in Action["kind"]]: (acting: Acting<K>) => void } = {
     cleave({ action, actor, run }) {
         for (const id of action.targets) run.strike(actor, run.get(id), false, undefined, "ability");
     },
-    shieldWall({ state, actor, run }) {
-        const { ABILITIES, EFFECTS } = rulesetOf(state);
+    shieldWall({ rules, actor, run }) {
+        const { ABILITIES, EFFECTS } = rules;
         const stance = ABILITIES.shieldWall.stance ?? "shieldWall";
         actor.effects[stance] = EFFECTS[stance]!.count;
         run.events.push({ kind: "shieldWall", fighter: actor.id });
@@ -2115,29 +2138,24 @@ const PERFORM: { [K in Action["kind"]]: (acting: Acting<K>) => void } = {
     bile: performArea,
     heal: performHeal,
     regrowth: performHeal,
-    purify({ state, actor, run }) {
-        for (const ally of purified(state, actor)) run.mend(actor, run.get(ally.id), rulesetOf(state).ABILITIES.purify.hp, "purify");
+    purify({ state, rules, actor, run }) {
+        for (const ally of purified(state, actor)) run.mend(actor, run.get(ally.id), rules.ABILITIES.purify.hp, "purify");
     },
-    draught({ state, action, actor, run }) {
+    draught({ rules, action, actor, run }) {
         // Used up whatever it does (§21.1).
         actor.item = null;
-        run.mend(actor, run.get(action.target), rulesetOf(state).ITEMS.healingDraught.hp, "draught");
+        run.mend(actor, run.get(action.target), rules.ITEMS.healingDraught.hp, "draught");
     },
     throw: performThrow,
     raise: performRaise,
     runeRaise: performRaise,
 };
 
-/** A melee character strikes; one that shoots, shoots, at its weapon's odds or an Aimed Shot's. */
-function strikeOrShoot(state: BattleState, run: ReturnType<typeof resolver>, actor: Fighter, target: Fighter, kind: "attack" | "aimedShot") {
-    if (!shoots(actor, state)) run.strike(actor, target);
-    else run.shoot(actor, target, kind);
-}
 
 /** The item the actor carries, thrown: `check` allowed it, so it carries something thrown. */
-function performThrow({ state, action, actor, run }: Acting<"throw">) {
+function performThrow({ state, rules, action, actor, run }: Acting<"throw">) {
     const id = actor.item as ItemId;
-    const item: Item = rulesetOf(state).ITEMS[id];
+    const item: Item = rules.ITEMS[id];
     actor.item = null;
     if (id === "smokePot") {
         // A smoke pot hurts nobody: the cloud lives on the thrower (§21.2).
@@ -2178,9 +2196,10 @@ export function act(state: BattleState, player: string, action: Action, roll: Ro
     if (action.kind !== "move" && action.kind !== "sneak") actor.ap -= checked.ap;
     if (ruleValuesOf(state).MAX_ATTACKS_PER_TURN !== null && countsAsAttack(action.kind, state)) actor.attacksThisTurn = (actor.attacksThisTurn ?? 0) + 1;
     spendAbility(state, actor, action.kind);
-    (PERFORM[action.kind] as (acting: Acting<Action["kind"]>) => void)({ state, player, action, actor, run, ap: checked.ap, roll });
+    const rules = rulesetOf(state);
+    (PERFORM[action.kind] as (acting: Acting<Action["kind"]>) => void)({ state, rules, player, action, actor, run, ap: checked.ap, roll });
     run.settle();
-    if (isStanding(actor)) actor.ap += rulesetOf(state).ABILITIES[action.kind as AbilityId]?.bonusAp ?? 0;
+    if (isStanding(actor)) actor.ap += rules.ABILITIES[action.kind as AbilityId]?.bonusAp ?? 0;
     return { fighters: run.fighters, events: run.events };
 }
 
@@ -2231,14 +2250,14 @@ export function freeSquares(state: Pick<BattleState, "fighters">, zone: readonly
  * an action does. It rolls nothing.
  */
 /** Apply damage and expiry at the boundary specified by each effect. */
-function tickEffects(run: ReturnType<typeof resolver>, player: string, boundary: "start" | "end") {
+function tickEffects(run: Run, player: string, boundary: "start" | "end") {
     for (const fighter of run.fighters) {
         if (fighter.owner === player && isStanding(fighter)) tickFighter(run, fighter, boundary);
     }
 }
 
 /** One character's effects at a turn boundary: the damage of each that does some here, credited to whoever put it on, then the count down. */
-function tickFighter(run: ReturnType<typeof resolver>, fighter: Fighter, boundary: "start" | "end") {
+function tickFighter(run: Run, fighter: Fighter, boundary: "start" | "end") {
     for (const [id, effect] of activeEffects(fighter, run.battle)) {
         if ((effect.tick ?? "start") === boundary && effect.damage) effectDamage(run, fighter, id, effect.damage);
         if (!isStanding(fighter)) break;
@@ -2248,7 +2267,7 @@ function tickFighter(run: ReturnType<typeof resolver>, fighter: Fighter, boundar
 }
 
 /** An effect's damage for the turn, credited to whoever put it on — or, gone from the battle, to nobody on the other side. */
-function effectDamage(run: ReturnType<typeof resolver>, fighter: Fighter, id: EffectId, damage: number) {
+function effectDamage(run: Run, fighter: Fighter, id: EffectId, damage: number) {
     const source = id === "burning" ? fighter.burnedBy : fighter.effectSources?.[id];
     const by = run.fighters.find(one => one.id === source) ?? { id: source ?? fighter.id, owner: fighter.owner };
     run.events.push({ kind: "burned", fighter: fighter.id, damage, ...(id === "burning" ? {} : { effect: id }) });

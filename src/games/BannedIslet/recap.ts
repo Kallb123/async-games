@@ -1,6 +1,6 @@
 import type { IRecapAdapter, IGameEvent, IRecapSummary, IRecapTip } from "@/utils/games/recap";
 import type { ITurnSnapshot } from "@/utils/games/replay";
-import { eventBase } from "@/utils/games/recapEvents";
+import { coopEndingEvent, endedHere, eventBase } from "@/utils/games/recapEvents";
 import type { IGameCommand, ICommandOutcome, IBannedIsletFloodPhaseOutcome } from "@/utils/apiModels/GameLogic";
 import type { IBannedIsletSpecificGameStateResponse } from "@/games/BannedIslet/apiModels";
 import {
@@ -156,7 +156,7 @@ function toEvents(
     }
 
     // ── The ending, however it lands, regardless of which command caused it ──
-    if (next.complete && !prev.complete) {
+    if (endedHere({ prev, next })) {
         // §4.1's win is the only ending that leaves the team escape-ready —
         // every one of §4.2's four defeats fires inside the flood phase, and
         // three of them (the pier sinking, a treasure lost, a drowning) are
@@ -169,16 +169,12 @@ function toEvents(
             nextState.treasures,
             Object.values(nextState.playerStates).map(p => p.position),
         );
-        events.push({
-            ...base,
-            id: `${command.id}:ending`,
-            type: won ? BI_WIN : BI_LOSS,
-            glyph: won ? '🎉' : '💀',
-            title: won
-                ? 'All four relics are off the island and the whole team is away — they win!'
-                : (next.history[0]?.text ?? 'The sea took the island.'),
-            affectedIds: Object.values(nextState.playerStates).map(p => p.userId),
-        });
+        events.push(coopEndingEvent({ next, command, base }, won, {
+            winType: BI_WIN,
+            winTitle: 'All four relics are off the island and the whole team is away — they win!',
+            lossType: BI_LOSS,
+            lossTitle: 'The sea took the island.',
+        }, Object.values(nextState.playerStates).map(p => p.userId)));
     }
 
     return events;

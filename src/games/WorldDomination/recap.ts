@@ -4,6 +4,7 @@ import { eventsByCommand, recapStep, type RecapStep } from "@/utils/games/recapE
 import type { IGameCommand, ICommandOutcome } from "@/utils/apiModels/GameLogic";
 import type { IWorldDominationSpecificGameStateResponse, IWorldDominationPlayerStateResponse } from "./apiModels";
 import { TERRITORIES, CONTINENTS, CONTINENT_ORDER } from "./board";
+import { pluralize } from "@/utils/ui/text";
 
 type WDState = IWorldDominationSpecificGameStateResponse;
 
@@ -53,12 +54,11 @@ function countOwnedInContinent(state: WDState | undefined, userId: string, conti
 type WDStep = RecapStep<WDState>;
 
 /** "1 army" / "3 armies". */
-const armies = (n: number) => `${n} armie${n === 1 ? "" : "s"}`;
+const armies = (n: number) => pluralize(n, "army", "armies");
 
 // Armies deployed (includes setup placements and reinforcements).
 function deployEvents({ prevState, nextState, command, name, base }: WDStep): IGameEvent[] {
 	const deployData = command as unknown as { territoryId: number; armies: number };
-	const territory = TERRITORIES[deployData.territoryId];
 	const prevArmies = prevState.territories?.[deployData.territoryId]?.armies ?? 0;
 	const newArmies = nextState.territories?.[deployData.territoryId]?.armies ?? 0;
 	const deployed = newArmies - prevArmies;
@@ -68,7 +68,7 @@ function deployEvents({ prevState, nextState, command, name, base }: WDStep): IG
 		type: "wd_deploy",
 		glyph: "◆",
 		title: `${name} deployed ${armies(deployed)}`,
-		detail: `${territory?.name ?? `Territory ${deployData.territoryId}`} now has ${newArmies}`,
+		detail: `${territoryName(deployData.territoryId)} now has ${newArmies}`,
 	}];
 }
 
@@ -81,7 +81,7 @@ function cashInEvents({ nextState, command, name, base }: WDStep): IGameEvent[] 
 		type: "wd_cards",
 		glyph: "🃏",
 		title: `${name} cashed in a card set`,
-		detail: me ? `+${cardData.cardSetBonus} armies · ${me.cardCount} card${me.cardCount === 1 ? "" : "s"} left` : `+${cardData.cardSetBonus} armies`,
+		detail: me ? `+${cardData.cardSetBonus} armies · ${pluralize(me.cardCount, "card")} left` : `+${cardData.cardSetBonus} armies`,
 	}];
 }
 
@@ -189,7 +189,7 @@ function drawEvents({ prevState, nextState, command, name, base }: WDStep): IGam
 		type: "wd_draw",
 		glyph: "🃏",
 		title: `${name} drew a World Domination card`,
-		detail: `${cardsAfter} card${cardsAfter === 1 ? "" : "s"} in hand`,
+		detail: `${pluralize(cardsAfter, "card")} in hand`,
 	}];
 }
 

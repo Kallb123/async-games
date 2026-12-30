@@ -1,6 +1,6 @@
 import type { IRecapAdapter, IGameEvent, IRecapSummary, IRecapTip } from "@/utils/games/recap";
 import type { ITurnSnapshot } from "@/utils/games/replay";
-import { recapStep, type RecapStep } from "@/utils/games/recapEvents";
+import { coopEndingEvent, endedHere, recapStep, type RecapStep } from "@/utils/games/recapEvents";
 import type { IGameCommand, ICommandOutcome, IFiresOutEndTurnOutcome, FiresOutActionKind } from "@/utils/apiModels/GameLogic";
 import type { IFiresOutSpecificGameStateResponse } from "@/games/FiresOut/apiModels";
 import { spacePhrase, VICTIMS_LOST_TO_LOSE, VICTIMS_TO_WIN } from "@/games/FiresOut/board";
@@ -142,17 +142,15 @@ function advanceFireEvents({ nextState, command, outcome, base }: FOStep): IGame
 }
 
 // ── The ending, however it lands, regardless of which command caused it ──
-function endingEvents({ prev, next, nextState, command, base }: FOStep): IGameEvent[] {
-    if (!next.complete || prev.complete) return [];
-    const won = nextState.rescued >= VICTIMS_TO_WIN;
-    return [{
-        ...base,
-        id: `${command.id}:ending`,
-        type: won ? FO_WIN : FO_LOSS,
-        glyph: won ? '🎉' : '💀',
-        title: won ? `${VICTIMS_TO_WIN} victims rescued — the crew wins!` : (next.history[0]?.text ?? 'The crew has lost.'),
-        affectedIds: nextState.firefighters.map(ff => ff.ownerId),
-    }];
+function endingEvents(step: FOStep): IGameEvent[] {
+    if (!endedHere(step)) return [];
+    const { nextState } = step;
+    return [coopEndingEvent(step, nextState.rescued >= VICTIMS_TO_WIN, {
+        winType: FO_WIN,
+        winTitle: `${VICTIMS_TO_WIN} victims rescued — the crew wins!`,
+        lossType: FO_LOSS,
+        lossTitle: 'The crew has lost.',
+    }, nextState.firefighters.map(ff => ff.ownerId))];
 }
 
 /**

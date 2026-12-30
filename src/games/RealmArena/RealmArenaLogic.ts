@@ -1,4 +1,4 @@
-import { ruleValuesOf, rulesetOf, type RulesContext } from "@/games/RealmArena/rulesets";
+import { ruleValuesOf, rulesetOf, type RealmArenaRuleset, type RulesContext } from "@/games/RealmArena/rulesets";
 import { canReinforce, cleanRally, crowdedOut, isRallyAction, rallied, rallyHp, rallyRefusal, type RallyAction } from "@/games/RealmArena/rally";
 import type { IGameData } from "@/utils/mongodb/GameData";
 import type { uuidString } from "@/utils/apiModels/GameDataApi";
@@ -590,7 +590,7 @@ interface ClauseContext {
     actor: string;
     coop: IRealmArenaCoop | undefined;
     context: RulesContext | undefined;
-    rules: ReturnType<typeof rulesetOf>;
+    rules: RealmArenaRuleset;
     /** Whether the enemy is still hidden (§29.3): its effects are told without their names. */
     hidden: boolean;
 }

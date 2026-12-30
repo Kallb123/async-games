@@ -37,6 +37,7 @@ import { rulesetOf, type RulesContext } from "./rulesets";
 // built for: a row is written once and read by whoever it's shown to.
 import type { IRecapAdapter, IGameEvent, IRecapSummary, IRecapTip } from "@/utils/games/recap";
 import type { ITurnSnapshot } from "@/utils/games/replay";
+import { eventBase } from "@/utils/games/recapEvents";
 import type { IGameCommand, ICommandOutcome } from "@/utils/apiModels/GameLogic";
 import type { IHistoryEntry } from "@/utils/games/history";
 import { andList, capitalise, numberWord, pluralize } from "@/utils/ui/text";
@@ -374,13 +375,7 @@ function toEvents(
 ): IGameEvent[] {
     if (!outcome.validMove) return [];
     const name = command.senderUsername;
-    const base = {
-        id: command.id,
-        commandId: command.id,
-        timestamp: command.timestamp,
-        actorId: command.senderId,
-        actorUsername: name,
-    };
+    const base = eventBase(command);
     const lines = newLines(prev, next, command);
     const said = (told: Told | undefined, events: readonly BattleEvent[]) => toldOf(told, events, viewerId, next);
     const rows: IGameEvent[] = [];

@@ -4,7 +4,7 @@ import { Button, Form, Modal } from 'react-bootstrap';
 import type { ISACSpecificGameStateResponse } from '@/games/SettlementsAndCities/apiModels';
 import type { SAC_Resource, SAC_DevCard } from '@/games/SettlementsAndCities/board';
 import { NO_RESOURCES, SAC_RESOURCES, UNDO_WINDOW_MS } from '@/games/SettlementsAndCities/board';
-import { SAC_DEV_CARD_META, SAC_DEV_CARD_ORDER, SAC_RESOURCE_EMOJI, sacAmountsText as costText, sacShortfall as shortfall, type SACResourceAmounts } from '@/games/SettlementsAndCities/ui';
+import { SAC_DEV_CARD_META, SAC_DEV_CARD_ORDER, SAC_RESOURCE_EMOJI, sacAmountsText as costText, sacCardTotal, sacShortfall as shortfall, type SACResourceAmounts } from '@/games/SettlementsAndCities/ui';
 import { IGameCommand } from '@/utils/apiModels/GameLogic';
 import type { SubmitCommand } from '@/utils/hooks/useSubmitCommand';
 import ActionButton from '@/components/ui/ActionButton';
@@ -407,9 +407,7 @@ export default function SettlementsAndCitiesActions({
         c => SAC_DEV_CARD_META[c].playable && (myDevCards?.[c] ?? 0) > 0,
     );
     const vpCount = myDevCards?.victoryPoint ?? 0;
-    const newDevTotal = myNewDevCards
-        ? Object.values(myNewDevCards).reduce((s, n) => s + n, 0)
-        : 0;
+    const newDevTotal = sacCardTotal(myNewDevCards);
 
     function playDevCard(card: SAC_DevCard) {
         if (card === 'knight') submit(new SACPlayKnight(), `dev:${card}`);

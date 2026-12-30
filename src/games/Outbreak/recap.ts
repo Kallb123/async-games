@@ -1,6 +1,6 @@
 import type { IRecapAdapter, IGameEvent, IRecapSummary, IRecapTip } from "@/utils/games/recap";
 import type { ITurnSnapshot } from "@/utils/games/replay";
-import { eventsByCommand, recapStep, type RecapStep } from "@/utils/games/recapEvents";
+import { coopEndingEvent, endedHere, eventsByCommand, recapStep, type RecapStep } from "@/utils/games/recapEvents";
 import type { IGameCommand, ICommandOutcome, IOutbreakInfectionPhaseOutcome } from "@/utils/apiModels/GameLogic";
 import { playerByUserId } from "@/utils/apiModels/GameDataApi";
 import type { IOutbreakSpecificGameStateResponse } from "@/games/Outbreak/apiModels";
@@ -226,17 +226,15 @@ function infectionEvents({ prevState, nextState, command, outcome, base }: OBSte
 }
 
 // ── The ending, however it lands, regardless of which command caused it ──
-function endingEvents({ prev, next, nextState, command, base }: OBStep): IGameEvent[] {
-    if (!next.complete || prev.complete) return [];
-    const won = curedEverything(nextState);
-    return [{
-        ...base,
-        id: `${command.id}:ending`,
-        type: won ? OB_WIN : OB_LOSS,
-        glyph: won ? '🎉' : '💀',
-        title: won ? 'All four diseases are cured — the team wins!' : (next.history[0]?.text ?? 'The team has lost.'),
-        affectedIds: Object.values(nextState.playerStates).map(p => p.userId),
-    }];
+function endingEvents(step: OBStep): IGameEvent[] {
+    if (!endedHere(step)) return [];
+    const { nextState } = step;
+    return [coopEndingEvent(step, curedEverything(nextState), {
+        winType: OB_WIN,
+        winTitle: 'All four diseases are cured — the team wins!',
+        lossType: OB_LOSS,
+        lossTitle: 'The team has lost.',
+    }, Object.values(nextState.playerStates).map(p => p.userId))];
 }
 
 /**

@@ -8,6 +8,7 @@ import { NO_RESOURCES } from "@/games/SettlementsAndCities/board";
 import { sacAmountsText, sacRollChangeLabel, sacRollChangeParts } from "@/games/SettlementsAndCities/ui";
 import type { SACAcceptTrade } from "@/games/SettlementsAndCities/SettlementsAndCitiesLogic";
 import { playerByUserId } from "@/games/SettlementsAndCities/SettlementsAndCitiesModels";
+import { pluralize } from "@/utils/ui/text";
 
 type SACState = ISACSpecificGameStateResponse;
 
@@ -123,7 +124,7 @@ function knightEvents({ nextState, command, name, base }: SACStep): IGameEvent[]
         type: "sac_knight",
         glyph: "⚔️",
         title: `${name} played a Knight`,
-        detail: me ? `${me.knightsPlayed} knight${me.knightsPlayed === 1 ? "" : "s"} played` : undefined,
+        detail: me ? `${pluralize(me.knightsPlayed, "knight")} played` : undefined,
     }];
 }
 

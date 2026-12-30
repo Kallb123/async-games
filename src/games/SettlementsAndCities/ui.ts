@@ -30,6 +30,10 @@ export const SAC_DEV_CARD_ORDER: SAC_DevCard[] = [
     'knight', 'roadBuilding', 'yearOfPlenty', 'monopoly', 'victoryPoint',
 ];
 
+/** How many dev cards a player's count of each adds up to: none if they have no counts. */
+export const sacCardTotal = (cards: Record<SAC_DevCard, number> | undefined): number =>
+    cards ? Object.values(cards).reduce((sum, n) => sum + n, 0) : 0;
+
 // Tapping the board sends a command, so the tapped spot needs to say "sent" the
 // way a button does — the board paints a ghost piece on the spot of this kind
 // that's in flight.
