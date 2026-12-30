@@ -192,187 +192,220 @@ export function battleRecorder(seats: readonly string[], sides?: BattleState["si
         return record;
     };
 
-    function tell(events: readonly BattleEvent[]) {
-        const hp = new Map([...last].map(([id, fighter]) => [id, fighter.hp]));
-        // Who set each one burning, as the step goes: an End turn holds the
-        // enemy's turn and the next player's start (§29.4), so a fire can be
-        // lit and burn in one step. An effect is told straight after the
-        // attack that put it on.
-        const burnedBy = new Map([...last].map(([id, fighter]) => [id, fighter.burnedBy]));
-        const effectSources = new Map([...last].map(([id, fighter]) => [id, { ...fighter.effectSources }]));
-        let attacker: number | undefined;
-        const wound = (by: number | undefined, target: number, damage: number) => {
-            const taken = Math.min(damage, hp.get(target) ?? 0);
-            hp.set(target, (hp.get(target) ?? 0) - taken);
-            const victim = recordOf(target);
-            if (victim) victim.taken += taken;
-            const attacker = recordOf(by);
-            if (!attacker) return;
-            if (allied(sided, known.get(by!)?.owner, known.get(target)?.owner)) attacker.friendlyFire += taken;
-            else attacker.dealt += taken;
-        };
-        for (const event of events) {
-            if ((event.kind === "shot" || event.kind === "struck" || BLAST_EVENT_KINDS.has(event.kind)) && "fighter" in event) attacker = event.fighter;
-            switch (event.kind) {
-                case "effect": {
-                    const sources = effectSources.get(event.fighter) ?? {};
-                    if (event.change === "cleared") delete sources[event.effect];
-                    else sources[event.effect] = attacker;
-                    effectSources.set(event.fighter, sources);
-                    if (event.effect === "burning") burnedBy.set(event.fighter, event.change === "cleared" ? undefined : attacker);
-                    break;
-                }
-                case "shot": {
-                    const shooter = recordOf(event.fighter);
-                    if (shooter) {
-                        shooter.shots += 1;
-                        if (event.result !== "miss") shooter.landed += 1;
-                        if (event.reaction) shooter.reactions += 1;
-                    }
-                    wound(event.fighter, event.target, event.damage);
-                    break;
-                }
-                case "struck": {
-                    const striker = recordOf(event.fighter);
-                    if (striker && event.reaction) striker.reactions += 1;
-                    wound(event.fighter, event.target, event.damage);
-                    break;
-                }
-                case "iceBall":
-                case "bile":
-                case "fireball":
-                case "dynamite":
-                case "thrown":
-                case "demolished":
-                case "burst":
-                    for (const target of event.targets) wound(event.fighter, target, areaDamage(event, target));
-                    break;
-                case "burned":
-                    // Credited to whoever set it alight, as its knock-out is (§20.2).
-                    wound(event.effect ? effectSources.get(event.fighter)?.[event.effect] : burnedBy.get(event.fighter), event.fighter, event.damage);
-                    break;
-                case "healed": {
-                    const healer = recordOf(event.fighter);
-                    if (healer) healer.healed += event.hp;
-                    hp.set(event.target, (hp.get(event.target) ?? 0) + event.hp);
-                    break;
-                }
-                case "raised":
-                    hp.set(event.target, event.hp);
-                    break;
-                case "downed": {
-                    const fallen = known.get(event.fighter);
-                    if (!fallen) break;
-                    recordOf(event.fighter)!.downed += 1;
-                    // A Bloater's Burst spends whatever it had left on itself (§31.2): taken, though nobody dealt it.
-                    if (event.by === event.fighter) {
-                        recordOf(event.fighter)!.taken += hp.get(event.fighter) ?? 0;
-                        hp.set(event.fighter, 0);
-                    }
-                    const by = event.by === event.fighter ? undefined : known.get(event.by);
-                    const ally = allied(sided, by?.owner, fallen.owner);
-                    if (by && !ally) {
-                        const downer = recordOf(event.by)!;
-                        downer.knockouts += 1;
-                        downer.knockoutPoints += knockoutPoints(fallen.character, context);
-                        const wave = waves.at(-1);
-                        // A nest is no one of the enemy that arrived, so it isn't one the wave's players downed (§39.7).
-                        if (wave && isWarband(fallen.owner) && !isStructure(fallen, context)) wave.downed.set(by.owner, (wave.downed.get(by.owner) ?? 0) + 1);
-                    }
-                    const how = !by ? "" : ` by ${by.owner === fallen.owner ? "its own" : ally ? "an allied" : "an enemy"} ${CHARACTERS[by.character].name}`;
-                    losses.push({ turnIndex: round, icon: "knockout", title: `${CHARACTERS[fallen.character].name} downed${how}`, seriesKey: columnOf(fallen.owner) });
-                    break;
-                }
-                case "scored": {
-                    const points = event.reason === "centre" ? centrePoints : event.reason === "assist" ? assistPoints : undefined;
-                    points?.set(columnOf(event.player), (points.get(columnOf(event.player)) ?? 0) + event.points);
-                    break;
-                }
+    /**
+     * Who has what HP, and who set each one burning, as one step goes. An End
+     * turn holds the enemy's turn and the next player's start (§29.4), so a
+     * fire can be lit and burn in one step. An effect is told straight after
+     * the attack that put it on: `attacker` is whoever made the last attack.
+     */
+    const tallyFrom = () => ({
+        hp: new Map([...last].map(([id, fighter]) => [id, fighter.hp])),
+        burnedBy: new Map([...last].map(([id, fighter]) => [id, fighter.burnedBy])),
+        effectSources: new Map([...last].map(([id, fighter]) => [id, { ...fighter.effectSources }])),
+        attacker: undefined as number | undefined,
+    });
+    type StepTally = ReturnType<typeof tallyFrom>;
+
+    const wound = (tally: StepTally, by: number | undefined, target: number, damage: number) => {
+        const taken = Math.min(damage, tally.hp.get(target) ?? 0);
+        tally.hp.set(target, (tally.hp.get(target) ?? 0) - taken);
+        const victim = recordOf(target);
+        if (victim) victim.taken += taken;
+        const attacker = recordOf(by);
+        if (!attacker) return;
+        if (allied(sided, known.get(by!)?.owner, known.get(target)?.owner)) attacker.friendlyFire += taken;
+        else attacker.dealt += taken;
+    };
+
+    /** A knock-out by an enemy: to the downer's record, and to the wave's tally when it downed one of the enemy that arrived. */
+    const creditKnockout = (by: number, byOwner: string, fallen: Pick<Fighter, "owner" | "character">) => {
+        const downer = recordOf(by)!;
+        downer.knockouts += 1;
+        downer.knockoutPoints += knockoutPoints(fallen.character, context);
+        const wave = waves.at(-1);
+        // A nest is no one of the enemy that arrived, so it isn't one the wave's players downed (§39.7).
+        if (wave && isWarband(fallen.owner) && !isStructure(fallen, context)) wave.downed.set(byOwner, (wave.downed.get(byOwner) ?? 0) + 1);
+    };
+
+    const downed = (tally: StepTally, event: Extract<BattleEvent, { kind: "downed" }>) => {
+        const fallen = known.get(event.fighter);
+        if (!fallen) return;
+        const record = recordOf(event.fighter)!;
+        record.downed += 1;
+        // A Bloater's Burst spends whatever it had left on itself (§31.2): taken, though nobody dealt it.
+        const itself = event.by === event.fighter;
+        if (itself) {
+            record.taken += tally.hp.get(event.fighter) ?? 0;
+            tally.hp.set(event.fighter, 0);
+        }
+        const by = itself ? undefined : known.get(event.by);
+        const ally = allied(sided, by?.owner, fallen.owner);
+        if (by && !ally) creditKnockout(event.by, by.owner, fallen);
+        const whose = by?.owner === fallen.owner ? "its own" : ally ? "an allied" : "an enemy";
+        const how = by ? ` by ${whose} ${CHARACTERS[by.character].name}` : "";
+        losses.push({ turnIndex: round, icon: "knockout", title: `${CHARACTERS[fallen.character].name} downed${how}`, seriesKey: columnOf(fallen.owner) });
+    };
+
+    const blast = (tally: StepTally, event: Extract<BattleEvent, { targets: readonly number[] }>) => {
+        for (const target of event.targets) wound(tally, event.fighter, target, areaDamage(event, target));
+    };
+
+    /** What each kind of event adds to the records. A kind with no entry adds nothing. */
+    const RECORD: { [K in BattleEvent["kind"]]?: (tally: StepTally, event: BattleEvent & { kind: K }) => void } = {
+        effect(tally, event) {
+            const sources = tally.effectSources.get(event.fighter) ?? {};
+            if (event.change === "cleared") delete sources[event.effect];
+            else sources[event.effect] = tally.attacker;
+            tally.effectSources.set(event.fighter, sources);
+            if (event.effect === "burning") tally.burnedBy.set(event.fighter, event.change === "cleared" ? undefined : tally.attacker);
+        },
+        shot(tally, event) {
+            const shooter = recordOf(event.fighter);
+            if (shooter) {
+                shooter.shots += 1;
+                if (event.result !== "miss") shooter.landed += 1;
+                if (event.reaction) shooter.reactions += 1;
             }
+            wound(tally, event.fighter, event.target, event.damage);
+        },
+        struck(tally, event) {
+            const striker = recordOf(event.fighter);
+            if (striker && event.reaction) striker.reactions += 1;
+            wound(tally, event.fighter, event.target, event.damage);
+        },
+        iceBall: blast,
+        bile: blast,
+        fireball: blast,
+        dynamite: blast,
+        thrown: blast,
+        demolished: blast,
+        burst: blast,
+        // Credited to whoever set it alight, as its knock-out is (§20.2).
+        burned: (tally, event) => wound(tally, event.effect ? tally.effectSources.get(event.fighter)?.[event.effect] : tally.burnedBy.get(event.fighter), event.fighter, event.damage),
+        healed(tally, event) {
+            const healer = recordOf(event.fighter);
+            if (healer) healer.healed += event.hp;
+            tally.hp.set(event.target, (tally.hp.get(event.target) ?? 0) + event.hp);
+        },
+        raised: (tally, event) => void tally.hp.set(event.target, event.hp),
+        downed,
+        scored(_, event) {
+            const points = event.reason === "centre" ? centrePoints : event.reason === "assist" ? assistPoints : undefined;
+            points?.set(columnOf(event.player), (points.get(columnOf(event.player)) ?? 0) + event.points);
+        },
+    };
+
+    function tell(events: readonly BattleEvent[]) {
+        const tally = tallyFrom();
+        for (const event of events) {
+            if ((event.kind === "shot" || event.kind === "struck" || BLAST_EVENT_KINDS.has(event.kind)) && "fighter" in event) tally.attacker = event.fighter;
+            (RECORD[event.kind] as ((tally: StepTally, event: BattleEvent) => void) | undefined)?.(tally, event);
         }
     }
+
+    /** A rally choice (§39.4), which belongs to the wave that landed before it. */
+    const noteRally = (command: IReplayStep["command"]) => {
+        const action = (command as { action?: unknown }).action;
+        const wave = waves.at(-1);
+        if (!isRallyAction(action) || !wave) return;
+        const character = action.choice === "reinforce" && action.fighter !== undefined ? known.get(action.fighter)?.character : undefined;
+        wave.rallies = [...wave.rallies ?? [], { seat: (command as { senderId: string }).senderId, choice: action.choice, ...(character ? { character } : {}) }];
+    };
+
+    /** A step's command and what it told, into the records: an undo puts them back as they stood before the action it took back. */
+    const replay = (step: Pick<IReplayStep, "command" | "outcome">, gs: IRealmArenaSpecificGameState) => {
+        const { className, id } = step.command as { className?: string; id?: string };
+        if (className === "RealmArenaUndo") {
+            records = undoable.pop() ?? records;
+            return;
+        }
+        // Only an action can push the game's undo stack.
+        const act = className === "RealmArenaAct";
+        if (act) noteRally(step.command);
+        const before = act ? copyOf(records) : undefined;
+        tell((step.outcome as { events?: BattleEvent[] }).events ?? []);
+        if (before && gs.undoAnchorId === id) undoable.push(before);
+    };
+
+    const startWave = (begun: number, name: string | undefined) => waves.push({ round: begun, arrived: 0, downed: new Map(), ...(name ? { name } : {}) });
+
+    /**
+     * A wave is every round it was due in that this step began, and brought
+     * whoever of the enemy wasn't on the battlefield before.
+     */
+    const tallyWaves = (gs: IRealmArenaSpecificGameState, fighters: readonly Fighter[]) => {
+        produced = nestsProduce(gs.coop?.mission, gs);
+        // A new record starts as round `begun + 1` begins: with nests, each round the
+        // horde's theme differs from the round before's (realm-arena-hold-out.md §5.1);
+        // without, each round a wave is due (§39.6 names it by its theme).
+        const faction = factionById(gs.coop?.enemy, gs);
+        const nameOf = (index: number) => (produced ? spawnThemeOf(faction, index + 1, gs) : waveThemeOf(faction, index + 1))?.name;
+        const starts = (begun: number) => produced ? nameOf(begun) !== nameOf(begun - 1) : waveArrives(begun + 1, lastRound + 1);
+        if (waves.length === 0) startWave(0, produced ? nameOf(0) : undefined);
+        for (let begun = round + 1; begun <= Math.min(gs.roundsPlayed, lastRound); begun++) if (starts(begun)) startWave(begun, nameOf(begun));
+        // A hatchling (§39.5) stands up in the middle of a turn: nobody brought it as a wave.
+        waves.at(-1)!.arrived += fighters.filter(fighter => isWarband(fighter.owner) && !known.has(fighter.id) && fighter.hatchedBy === undefined && !isStructure(fighter, context)).length;
+    };
+
+    /**
+     * The round's points, squads' HP and who stands. A step counts towards the
+     * round it began in: an End turn that closes a round, and any burning as
+     * the next one begins, are that round's.
+     */
+    const tallyRound = (gs: IRealmArenaSpecificGameState, fighters: readonly Fighter[]) => {
+        const index = Math.min(round, lastRound);
+        // A round no step began in — passed round the table twice in one
+        // hand-off — reads as the one before it.
+        for (let skipped = pointsPerRound.length; skipped < index; skipped++) {
+            pointsPerRound.push(pointsPerRound[skipped - 1]);
+            squadHpPerRound.push(squadHpPerRound[skipped - 1]);
+            if (holdOut) standingPerRound.push(standingPerRound[skipped - 1]);
+        }
+        const score = (column: string) => Object.entries(gs.scores ?? {}).reduce((sum, [owner, points]) => sum + (columnOf(owner) === column ? points : 0), 0);
+        pointsPerRound[index] = new Map(columns.map(column => [column, score(column)]));
+        // A dropped player's squad leaves the battlefield (§17.4 B2): their
+        // line holds at what it had when they left, rather than reading as
+        // wiped out — a squad that was keeps its fallen on the field.
+        const ours = (column: string) => (fighter: Pick<Fighter, "owner">) => columnOf(fighter.owner) === column;
+        const left = (column: string) => !fighters.some(ours(column)) && [...known.values()].some(ours(column));
+        const before = squadHpPerRound[index] ?? squadHpPerRound[index - 1];
+        squadHpPerRound[index] = new Map(columns.map(column => [column, left(column) ? before?.get(column) ?? 0
+            : squadHp(fighters.filter(ours(column)), context).remaining]));
+        if (holdOut) {
+            const standing = (enemy: boolean) => fighters.filter(fighter => isCombatant(fighter, context) && isWarband(fighter.owner) === enemy).length;
+            standingPerRound[index] = new Map([[TEAM_SIDE, standing(false)], [ENEMY_SIDE, standing(true)]]);
+        }
+    };
+
+    /** The Shrine and the nests as this step left them. */
+    const tallyNests = (gs: IRealmArenaSpecificGameState, fighters: readonly Fighter[]) => {
+        const keep = shrineOf({ fighters });
+        shrine = keep ? { hp: keep.hp, maxHp: maxHpOf(keep, context ?? gs) } : undefined;
+        const brood = warbandNests(fighters, context);
+        nests = { standing: brood.filter(isStanding).length, total: brood.length };
+    };
 
     return {
         /** One step of the replay: its command and outcome, and the game's own state after it. */
         observe(step: Pick<IReplayStep, "command" | "outcome">, gs: IRealmArenaSpecificGameState): void {
             if (gs.phase !== "battle") return;
-            const { className, id } = step.command as { className?: string; id?: string };
-            if (className === "RealmArenaUndo") {
-                records = undoable.pop() ?? records;
-            } else {
-                // A rally choice (§39.4) belongs to the wave that landed before it.
-                const action = (step.command as { action?: unknown }).action;
-                if (className === "RealmArenaAct" && isRallyAction(action)) {
-                    const wave = waves.at(-1);
-                    const character = action.choice === "reinforce" && action.fighter !== undefined ? known.get(action.fighter)?.character : undefined;
-                    if (wave) wave.rallies = [...wave.rallies ?? [], { seat: (step.command as { senderId: string }).senderId, choice: action.choice, ...(character ? { character } : {}) }];
-                }
-                // Only an action can push the game's undo stack.
-                const before = className === "RealmArenaAct" ? copyOf(records) : undefined;
-                tell((step.outcome as { events?: BattleEvent[] }).events ?? []);
-                if (before && gs.undoAnchorId === id) undoable.push(before);
-            }
+            replay(step, gs);
             // Whatever the game's stack has dropped since — its oldest, past
             // its depth, or all of it, on anything that can't be taken back
             // or a hand-off — can't be undone any more.
             undoable = undoable.slice(Math.max(0, undoable.length - (gs.undoStack ?? []).length));
 
             const fighters = gs.fighters ?? [];
-            // A wave is every round it was due in that this step began, and
-            // brought whoever of the enemy wasn't on the battlefield before.
             holdOut = gs.coop?.mission === "holdOut";
-            if (holdOut) {
-                produced = nestsProduce(gs.coop?.mission, gs);
-                // A new record starts as round `begun + 1` begins: with nests, each round the
-                // horde's theme differs from the round before's (realm-arena-hold-out.md §5.1);
-                // without, each round a wave is due (§39.6 names it by its theme).
-                const faction = factionById(gs.coop?.enemy, gs);
-                const nameOf = (index: number) => (produced ? spawnThemeOf(faction, index + 1, gs) : waveThemeOf(faction, index + 1))?.name;
-                const starts = (begun: number) => produced ? nameOf(begun) !== nameOf(begun - 1) : waveArrives(begun + 1, lastRound + 1);
-                const start = (begun: number) => { const name = nameOf(begun); waves.push({ round: begun, arrived: 0, downed: new Map(), ...(name ? { name } : {}) }); };
-                if (waves.length === 0) { const name = produced ? nameOf(0) : undefined; waves.push({ round: 0, arrived: 0, downed: new Map(), ...(name ? { name } : {}) }); }
-                for (let begun = round + 1; begun <= Math.min(gs.roundsPlayed, lastRound); begun++) if (starts(begun)) start(begun);
-                // A hatchling (§39.5) stands up in the middle of a turn: nobody brought it as a wave.
-                waves.at(-1)!.arrived += fighters.filter(fighter => isWarband(fighter.owner) && !known.has(fighter.id) && fighter.hatchedBy === undefined && !isStructure(fighter, context)).length;
-            }
+            if (holdOut) tallyWaves(gs, fighters);
             for (const fighter of fighters) {
                 known.set(fighter.id, { owner: fighter.owner, character: fighter.character });
                 // Starts its row, so a character that did nothing still has one.
                 recordOf(fighter.id);
             }
             last = new Map(fighters.map(fighter => [fighter.id, { hp: fighter.hp, burnedBy: fighter.burnedBy, effectSources: fighter.effectSources }]));
-
-            // A step counts towards the round it began in: an End turn that
-            // closes a round, and any burning as the next one begins, are
-            // that round's.
-            const index = Math.min(round, lastRound);
-            // A round no step began in — passed round the table twice in one
-            // hand-off — reads as the one before it.
-            for (let skipped = pointsPerRound.length; skipped < index; skipped++) {
-                pointsPerRound.push(pointsPerRound[skipped - 1]);
-                squadHpPerRound.push(squadHpPerRound[skipped - 1]);
-                if (holdOut) standingPerRound.push(standingPerRound[skipped - 1]);
-            }
-            const score = (column: string) => Object.entries(gs.scores ?? {}).reduce((sum, [owner, points]) => sum + (columnOf(owner) === column ? points : 0), 0);
-            pointsPerRound[index] = new Map(columns.map(column => [column, score(column)]));
-            // A dropped player's squad leaves the battlefield (§17.4 B2): their
-            // line holds at what it had when they left, rather than reading as
-            // wiped out — a squad that was keeps its fallen on the field.
-            const ours = (column: string) => (fighter: Pick<Fighter, "owner">) => columnOf(fighter.owner) === column;
-            const left = (column: string) => !fighters.some(ours(column)) && [...known.values()].some(ours(column));
-            const before = squadHpPerRound[index] ?? squadHpPerRound[index - 1];
-            squadHpPerRound[index] = new Map(columns.map(column => [column, left(column) ? before?.get(column) ?? 0
-                : squadHp(fighters.filter(ours(column)), context).remaining]));
-            if (holdOut) {
-                const standing = (enemy: boolean) => fighters.filter(fighter => isCombatant(fighter, context) && isWarband(fighter.owner) === enemy).length;
-                standingPerRound[index] = new Map([[TEAM_SIDE, standing(false)], [ENEMY_SIDE, standing(true)]]);
-            }
-            if (produced) {
-                const keep = shrineOf({ fighters });
-                shrine = keep ? { hp: keep.hp, maxHp: maxHpOf(keep, context ?? gs) } : undefined;
-                const brood = warbandNests(fighters, context);
-                nests = { standing: brood.filter(isStanding).length, total: brood.length };
-            }
+            tallyRound(gs, fighters);
+            if (produced) tallyNests(gs, fighters);
             round = gs.roundsPlayed;
         },
 
