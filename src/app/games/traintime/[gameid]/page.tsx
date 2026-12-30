@@ -22,8 +22,8 @@ import TrainTimeTicketSheet from "@/games/TrainTime/components/TrainTimeTicketSh
 import TrainTimeTicketPanel, { TrainTimeTicketGroup } from "@/games/TrainTime/components/TrainTimeTicketPanel";
 import TrainTimeScoreSheet, { TrainTimeScoreRow } from "@/games/TrainTime/components/TrainTimeScoreSheet";
 import GameShell from "@/components/ui/GameShell";
+import { boardMenuOptions, boardSubtitle, winnerLine } from "@/utils/ui/gameShell";
 import ReadOnlyPanel from "@/components/ui/ReadOnlyPanel";
-import { GameOption } from "@/components/ui/GameOptionsMenu";
 import GameScoreboard, { ScoreEntry } from "@/components/ui/GameScoreboard";
 import GameFinishBanner from "@/components/ui/GameFinishBanner";
 import Stat from "@/components/ui/Stat";
@@ -37,7 +37,7 @@ import { useGameIntro } from "@/utils/hooks/useGameIntro";
 import { useHistoryReactions } from "@/utils/hooks/useHistoryReactions";
 import { useSubmitCommand } from "@/utils/hooks/useSubmitCommand";
 import { useResettingState } from "@/utils/hooks/useResettingState";
-import { useTurnNavigation } from "@/utils/hooks/useTurnNavigation";
+import { liveGameView, useTurnNavigation } from "@/utils/hooks/useTurnNavigation";
 import { useTurnRecap } from "@/utils/hooks/useTurnRecap";
 import { TrainTimeClaimRoute, TrainTimeDrawTickets, TrainTimeKeepTickets } from "@/utils/apiModels/GameLogic";
 import { TRACK_PALETTE } from "@/games/TrainTime/ui";
@@ -48,6 +48,62 @@ import { abandonedGameStatus, isPlayersTurn, nameForUserId, reorderByIds, scoreb
 // Trains at or below this leave a player one big route from ending the game —
 // the standings ring them so everybody can see the clock running down.
 const LOW_TRAINS = 6;
+
+type TTState = ITrainTimeSpecificGameStateResponse;
+
+/** What the player is being asked for this turn, besides an ordinary move. */
+interface TurnAsk {
+    isMyTurn: boolean;
+    /** A claim holding the turn open for its undo window (docs/undo.md §5). */
+    holdOpen: boolean;
+    /** Tickets on offer, to keep or return. */
+    ticketChoice: boolean;
+    /** The tickets on offer are the opening deal. */
+    settingUp: boolean;
+    /** The route the claim sheet is open on, if it is. */
+    claimSheetRoute: (typeof ROUTES)[number] | null;
+}
+
+// ── Top-bar status line ──────────────────────────────────────────────────
+function turnLine(gs: TTState, ask: TurnAsk, mover: string): React.ReactNode {
+    if (ask.ticketChoice) return ask.settingUp ? 'Setup · keep your tickets' : 'Destination tickets';
+    if (ask.claimSheetRoute) return `Claim route · ${routeName(ask.claimSheetRoute)}`;
+    const lastLap = gs.finalRoundPending ? ' · last lap' : '';
+    if (ask.holdOpen) return <>Route claimed{lastLap}</>;
+    return ask.isMyTurn
+        ? <>Your move · <span className="ag-hi">one action</span>{lastLap}</>
+        : <>{mover}&apos;s move{lastLap}</>;
+}
+
+/** What the map's tag says on the player's own turn: what the turn still wants of them. */
+function boardTagOf(gs: TTState, ask: TurnAsk, claimable: number): string {
+    if (ask.holdOpen) return '🚂 claimed — undo, or pass the turn';
+    if (ask.ticketChoice) return `🎫 keep at least ${gs.myTicketsToKeep}`;
+    if (gs.myDrawsThisTurn > 0) return '🃏 one more card to take';
+    return claimable > 0 ? `◆ ${pluralize(claimable, 'route')} claimable` : '◆ nothing claimable — draw cards';
+}
+
+/** What the finish banner says of a game played out: a shared win, the viewer's, or who built the better network. */
+function finishMessageOf(sharedWin: boolean, won: boolean, winnerName: string): string {
+    if (sharedWin) return 'A dead heat — the win is shared. 🤝';
+    return won ? 'You won! 🎉' : `${winnerName} built the better network.`;
+}
+
+/** The ticket strip: one bar per ticket, sized by what it's worth. */
+function TicketBars({ tickets }: { tickets: TTState['myTickets'] }) {
+    if (tickets.length === 0) return <span className="ag-tt-stat-suffix">none yet</span>;
+    return (
+        <span className="ag-tt-ticket-bars">
+            {tickets.map(ticket => (
+                <span
+                    key={ticket.id}
+                    className={`ag-tt-ticket-bar${ticket.complete ? ' ag-tt-ticket-bar--done' : ''}`}
+                    style={{ flex: ticket.points }}
+                />
+            ))}
+        </span>
+    );
+}
 
 export default function GameTrainTime({ params }: { params: Promise<{ gameid: uuidString }> }) {
     const pathName = usePathname();
@@ -66,13 +122,7 @@ export default function GameTrainTime({ params }: { params: Promise<{ gameid: uu
     // Turn review steps back through the match's real actions (one per played
     // command, not one per turn); the board, the standings and the log all
     // render whichever point is being viewed.
-    const nav = useTurnNavigation<ITrainTimeSpecificGameStateResponse>(gameId, {
-        specificGameState: gameData?.specificGameState,
-        currentTurn: gameData?.currentTurn ?? "",
-        complete: gameData?.complete ?? false,
-        winner: gameData?.winner ?? "",
-        history: gameData?.gameState?.history ?? [],
-    });
+    const nav = useTurnNavigation<ITrainTimeSpecificGameStateResponse>(gameId, liveGameView(gameData));
 
     // "Since you were last here": on open, if turns elapsed since our last move,
     // show the recap intro before the board. Dismissing (or the CTA) reveals it.
@@ -171,26 +221,10 @@ export default function GameTrainTime({ params }: { params: Promise<{ gameid: uu
     // offer is the opening deal — the same rule the server scores it by.
     const settingUp = (me?.ticketCount ?? 0) === 0;
 
-    // ── Top-bar status line ──────────────────────────────────────────────────
-    let subtitle: React.ReactNode = 'Loading…';
-    if (gs) {
-        if (abandoned) {
-            subtitle = abandoned.subtitle;
-        } else if (complete) {
-            subtitle = sharedWin ? '🤝 Shared win' : currentUserWon ? '🏆 You won!' : `${playerName(displayedWinner)} won`;
-        } else if (ticketChoice) {
-            subtitle = settingUp ? 'Setup · keep your tickets' : 'Destination tickets';
-        } else if (claimSheetRoute) {
-            subtitle = `Claim route · ${routeName(claimSheetRoute)}`;
-        } else {
-            const lastLap = gs.finalRoundPending ? ' · last lap' : '';
-            subtitle = holdOpen
-                ? <>Route claimed{lastLap}</>
-                : isMyTurn
-                ? <>Your move · <span className="ag-hi">one action</span>{lastLap}</>
-                : <>{currentTurnUsername}&apos;s move{lastLap}</>;
-        }
-    }
+    const ask: TurnAsk = { isMyTurn, holdOpen, ticketChoice, settingUp, claimSheetRoute };
+    const subtitle = boardSubtitle(gs, abandoned,
+        complete && (sharedWin ? '🤝 Shared win' : winnerLine(currentUserWon, playerName(displayedWinner))),
+        gs => turnLine(gs, ask, currentTurnUsername));
 
     // ── Players ──────────────────────────────────────────────────────────────
     // The join-order base every per-player list here builds on. The final
@@ -243,38 +277,10 @@ export default function GameTrainTime({ params }: { params: Promise<{ gameid: uu
         };
     });
 
-    const menuOptions: GameOption[] = [
-        ...(recap.hasRecap ? [{
-            key: 'recap',
-            label: 'Show last recap',
-            icon: '🔁',
-            onClick: recap.reshow,
-        }] : []),
-        ...(!complete ? [{
-            key: 'end',
-            label: 'End game',
-            icon: '🏳️',
-            danger: true,
-            onClick: endGame,
-        }] : []),
-    ];
+    const menuOptions = boardMenuOptions(complete, endGame, recap);
 
-    // ── The ticket strip: one bar per ticket, sized by what it's worth ───────
     const myTickets = gs?.myTickets ?? [];
     const ticketsDone = myTickets.filter(t => t.complete).length;
-    const ticketBars = myTickets.length > 0
-        ? (
-            <span className="ag-tt-ticket-bars">
-                {myTickets.map(ticket => (
-                    <span
-                        key={ticket.id}
-                        className={`ag-tt-ticket-bar${ticket.complete ? ' ag-tt-ticket-bar--done' : ''}`}
-                        style={{ flex: ticket.points }}
-                    />
-                ))}
-            </span>
-        )
-        : <span className="ag-tt-stat-suffix">none yet</span>;
 
     // A game that was abandoned or ended early is complete without ever having
     // been scored, so the reveal keys off the scoring flag, not completion.
@@ -327,14 +333,7 @@ export default function GameTrainTime({ params }: { params: Promise<{ gameid: uu
         />
     );
 
-    let boardTag: string | null = null;
-    if (gs && isMyTurn && !complete) {
-        if (holdOpen) boardTag = '🚂 claimed — undo, or pass the turn';
-        else if (ticketChoice) boardTag = `🎫 keep at least ${gs.myTicketsToKeep}`;
-        else if (gs.myDrawsThisTurn > 0) boardTag = '🃏 one more card to take';
-        else if (claimableRoutes.size > 0) boardTag = `◆ ${pluralize(claimableRoutes.size, 'route')} claimable`;
-        else boardTag = '◆ nothing claimable — draw cards';
-    }
+    const boardTag = gs && isMyTurn && !complete ? boardTagOf(gs, ask, claimableRoutes.size) : null;
 
     // Recap intro: a standalone welcome-back screen shown before the board when
     // it's our turn and moves happened while we were away.
@@ -375,7 +374,7 @@ export default function GameTrainTime({ params }: { params: Promise<{ gameid: uu
             {gs && me && !claimSheetRoute && (
                 <div className="ag-stat-row">
                     <Stat
-                        value={ticketBars}
+                        value={<TicketBars tickets={myTickets} />}
                         label={`Tickets · ${ticketsDone}/${gs.myTickets.length} done`}
                         onClick={() => setShowTickets(v => !v)}
                         pressed={showTickets}
@@ -401,10 +400,7 @@ export default function GameTrainTime({ params }: { params: Promise<{ gameid: uu
 
             {complete && (
                 <GameFinishBanner
-                    message={abandoned
-                        ? abandoned.message
-                        : sharedWin ? 'A dead heat — the win is shared. 🤝'
-                        : currentUserWon ? 'You won! 🎉' : `${playerName(displayedWinner)} built the better network.`}
+                    message={abandoned ? abandoned.message : finishMessageOf(sharedWin, currentUserWon, playerName(displayedWinner))}
                     gameId={gameId}
                     gameUrl="traintime"
                     usernameList={usernameList}

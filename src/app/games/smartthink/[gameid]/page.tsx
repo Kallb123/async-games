@@ -6,14 +6,14 @@ import { useState } from "react";
 import { uuidString } from "@/utils/apiModels/GameDataApi";
 import type { ISmartthinkGameDataResponse } from "@/games/Smartthink/apiModels";
 import GameShell from "@/components/ui/GameShell";
-import { GameOption } from "@/components/ui/GameOptionsMenu";
+import { boardMenuOptions, boardSubtitle, winnerLine } from "@/utils/ui/gameShell";
 import GameScoreboard, { ScoreEntry } from "@/components/ui/GameScoreboard";
 import GameFinishBanner from "@/components/ui/GameFinishBanner";
 import SmartthinkBoard from "@/games/Smartthink/components/SmartthinkBoard";
 import SmartthinkPlayerActions from "@/games/Smartthink/components/SmartthinkPlayerActions";
 import TurnNavControls from "@/components/games/TurnNavControls";
 import { useAuthGuard } from "@/utils/hooks/useAuthGuard";
-import { useTurnNavigation } from "@/utils/hooks/useTurnNavigation";
+import { liveGameView, useTurnNavigation } from "@/utils/hooks/useTurnNavigation";
 import { useEndGame } from "@/utils/hooks/useEndGame";
 import { useGameData } from "@/utils/hooks/useGameData";
 import { useHistoryReactions } from "@/utils/hooks/useHistoryReactions";
@@ -42,14 +42,7 @@ export default function GameSmartthink({ params }: { params: Promise<{ gameid: u
     const isCodeSetter = user?.id === gameData?.specificGameState?.codeSetterId;
     const isCodeBreaker = user?.id === gameData?.specificGameState?.codeBreakerId;
 
-    const live = {
-        specificGameState: gameData?.specificGameState,
-        currentTurn: gameData?.currentTurn ?? "",
-        complete: gameData?.complete ?? false,
-        winner: gameData?.winner ?? "",
-        history: gameData?.gameState?.history ?? [],
-    };
-    const nav = useTurnNavigation<ISmartthinkGameStateResponse>(gameId, live);
+    const nav = useTurnNavigation<ISmartthinkGameStateResponse>(gameId, liveGameView(gameData));
     const { endGame } = useEndGame(gameId);
     const displayed = nav.displayedState;
     const complete = nav.displayedComplete;
@@ -73,22 +66,15 @@ export default function GameSmartthink({ params }: { params: Promise<{ gameid: u
     const userIdList = gameData?.userIdList ?? [];
 
     // ── Top-bar status line ──────────────────────────────────────────────────
-    let subtitle: React.ReactNode = 'Loading…';
-    if (displayed) {
-        if (abandoned) {
-            subtitle = abandoned.subtitle;
-        } else if (complete) {
-            subtitle = currentUserWon ? '🏆 You cracked it!' : `${getWinnerDisplayName()} won`;
-        } else if (!displayed.secretCodeSet) {
-            subtitle = isCodeSetter
-                ? <><span className="ag-hi">Your move</span> · hide a code for {displayed.codeBreakerUsername}</>
-                : <>Waiting for {displayed.codeSetterUsername} to set a code</>;
-        } else if (isMyTurn && isCodeBreaker) {
-            subtitle = <><span className="ag-hi">Your move</span> · crack {displayed.codeSetterUsername}&apos;s code</>;
-        } else {
-            subtitle = <>Waiting on {displayed.codeBreakerUsername}&apos;s guess</>;
+    const subtitle = boardSubtitle(displayed, abandoned, complete && winnerLine(currentUserWon, getWinnerDisplayName(), '🏆 You cracked it!'), shown => {
+        if (!shown.secretCodeSet) {
+            return isCodeSetter
+                ? <><span className="ag-hi">Your move</span> · hide a code for {shown.codeBreakerUsername}</>
+                : <>Waiting for {shown.codeSetterUsername} to set a code</>;
         }
-    }
+        if (isMyTurn && isCodeBreaker) return <><span className="ag-hi">Your move</span> · crack {shown.codeSetterUsername}&apos;s code</>;
+        return <>Waiting on {shown.codeBreakerUsername}&apos;s guess</>;
+    });
 
     // ── Scoreboard: setter/breaker roles + guesses made ──────────────────────
     // The scoreboard seats the viewer first, then follows the real turn order
@@ -115,15 +101,7 @@ export default function GameSmartthink({ params }: { params: Promise<{ gameid: u
 
     const showCurrentRow = isMyTurn && isCodeBreaker && (displayed?.secretCodeSet ?? false);
 
-    const menuOptions: GameOption[] = [
-        ...(!complete ? [{
-            key: 'end',
-            label: 'End game',
-            icon: '🏳️',
-            danger: true,
-            onClick: endGame,
-        }] : []),
-    ];
+    const menuOptions = boardMenuOptions(complete, endGame);
 
     return (
         <GameShell title="Smartthink" subtitle={subtitle} options={displayed ? menuOptions : undefined} busy={submitting || loadingGame || nav.loading} log={{ entries: nav.displayedHistory, userIdList, oldestFirst: true, viewerId: myUserId, onReact: nav.isLive ? historyReact : undefined }} chat={{ gameId, userIdList, usernameList }}>

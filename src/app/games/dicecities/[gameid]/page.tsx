@@ -5,8 +5,8 @@ import { usePathname } from "next/navigation";
 import { IDiceCitiesGameDataResponse, IDiceCitiesGameStateResponse, IDiceCitiesPlayerStateResponse } from "@/games/DiceCities/apiModels";
 import { uuidString } from "@/utils/apiModels/GameDataApi";
 import GameShell from "@/components/ui/GameShell";
+import { boardMenuOptions, boardSubtitle, winnerLine } from "@/utils/ui/gameShell";
 import ReadOnlyPanel from "@/components/ui/ReadOnlyPanel";
-import { GameOption } from "@/components/ui/GameOptionsMenu";
 import GameScoreboard, { ScoreEntry } from "@/components/ui/GameScoreboard";
 import GameFinishBanner from "@/components/ui/GameFinishBanner";
 import DiceCitiesBoard from "@/games/DiceCities/components/DiceCitiesBoard";
@@ -19,7 +19,7 @@ import { tutorialRun } from "@/utils/ui/gameTutorials";
 import TurnNavControls from "@/components/games/TurnNavControls";
 import TurnRecapScreen from "@/components/games/TurnRecapScreen";
 import { useAuthGuard } from "@/utils/hooks/useAuthGuard";
-import { useTurnNavigation } from "@/utils/hooks/useTurnNavigation";
+import { liveGameView, useTurnNavigation } from "@/utils/hooks/useTurnNavigation";
 import { useTurnRecap } from "@/utils/hooks/useTurnRecap";
 import { useEndGame } from "@/utils/hooks/useEndGame";
 import { useGameData } from "@/utils/hooks/useGameData";
@@ -31,9 +31,6 @@ import { playerColourForId } from "@/utils/ui/playerColours";
 import { abandonedGameStatus, isPlayersTurn, nameForUserId, reorderByIds, scoreboardSeatOrder } from "@/utils/ui/players";
 import { rematchTheme } from "@/utils/ui/rematch";
 
-// Sentinel used as "current turn" while reviewing a past turn, so no player's
-// interactive controls activate.
-const NO_ACTIVE_TURN = "__recap__";
 const noopSubmit = async () => {};
 
 export default function GameDiceCities({ params }: { params: Promise<{ gameid: uuidString }> }) {
@@ -49,14 +46,7 @@ export default function GameDiceCities({ params }: { params: Promise<{ gameid: u
 
     const { submitCommand, submitting, pendingTarget } = useSubmitCommand<IDiceCitiesGameDataResponse>(gameId, user, setGameData, getGameData, gameData);
 
-    const live = {
-        specificGameState: gameData?.specificGameState,
-        currentTurn: gameData?.currentTurn ?? "",
-        complete: gameData?.complete ?? false,
-        winner: gameData?.winner ?? "",
-        history: gameData?.gameState?.history ?? [],
-    };
-    const nav = useTurnNavigation<IDiceCitiesGameStateResponse>(gameId, live);
+    const nav = useTurnNavigation<IDiceCitiesGameStateResponse>(gameId, liveGameView(gameData));
 
     // "Since you were last here": on open, if turns elapsed since our last move,
     // show the recap intro before the board. Dismissing (or the CTA) reveals it.
@@ -73,7 +63,6 @@ export default function GameDiceCities({ params }: { params: Promise<{ gameid: u
     const displayedWinner = nav.displayedWinner;
 
     // While reviewing a past turn, disable all interactive controls.
-    const controlsCurrentTurn = nav.isLive ? displayedCurrentTurn : NO_ACTIVE_TURN;
     const controlsSubmit = nav.isLive ? submitCommand : noopSubmit;
     const controlsPendingTarget = nav.isLive ? pendingTarget : null;
 
@@ -119,24 +108,15 @@ export default function GameDiceCities({ params }: { params: Promise<{ gameid: u
     }, { active: nav.isLive && !complete });
 
     // ── Top-bar status line ──────────────────────────────────────────────────
-    let subtitle: React.ReactNode = 'Loading…';
-    if (displayed) {
-        if (abandoned) {
-            subtitle = abandoned.subtitle;
-        } else if (complete) {
-            subtitle = currentUserWon ? '🏆 You won!' : `${getWinnerDisplayName()} won`;
-        } else if (isMyTurn && displayed.autoEndTurnAt) {
-            // A purchase holding the turn open for its undo window (docs/undo.md
-            // §5) — only ever sent to the buyer.
-            subtitle = <><span className="ag-hi">Built</span> · undo, or pass the turn</>;
-        } else if (isMyTurn) {
-            subtitle = hasRolled
-                ? <><span className="ag-hi">Your turn</span> · build or end turn</>
-                : <><span className="ag-hi">Your roll</span> · build all {LANDMARKS.length} {theme.words.landmarks} to win</>;
-        } else {
-            subtitle = <>{currentTurnUsername}&apos;s turn</>;
-        }
-    }
+    const subtitle = boardSubtitle(displayed, abandoned, complete && winnerLine(currentUserWon, getWinnerDisplayName()), shown => {
+        if (!isMyTurn) return <>{currentTurnUsername}&apos;s turn</>;
+        // A purchase holding the turn open for its undo window (docs/undo.md
+        // §5) — only ever sent to the buyer.
+        if (shown.autoEndTurnAt) return <><span className="ag-hi">Built</span> · undo, or pass the turn</>;
+        return hasRolled
+            ? <><span className="ag-hi">Your turn</span> · build or end turn</>
+            : <><span className="ag-hi">Your roll</span> · build all {LANDMARKS.length} {theme.words.landmarks} to win</>;
+    });
 
     // ── Scoreboard: landmark progress + coin bank per player ─────────────────
     const scoreEntries: ScoreEntry[] = displayed
@@ -173,21 +153,7 @@ export default function GameDiceCities({ params }: { params: Promise<{ gameid: u
         />
     );
 
-    const menuOptions: GameOption[] = [
-        ...(recap.hasRecap ? [{
-            key: 'recap',
-            label: 'Show last recap',
-            icon: '🔁',
-            onClick: recap.reshow,
-        }] : []),
-        ...(!complete ? [{
-            key: 'end',
-            label: 'End game',
-            icon: '🏳️',
-            danger: true,
-            onClick: endGame,
-        }] : []),
-    ];
+    const menuOptions = boardMenuOptions(complete, endGame, recap);
 
     // Recap intro: a standalone welcome-back screen shown before the board when
     // it's our turn and moves happened while we were away.

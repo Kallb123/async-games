@@ -14,7 +14,7 @@ import OutbreakInfectionRateScale from "@/games/Outbreak/components/OutbreakInfe
 import RoleIntroPopup from "@/components/ui/RoleIntroPopup";
 import { guide as outbreakGuide } from "@/games/Outbreak/guide";
 import GameShell from "@/components/ui/GameShell";
-import { GameOption } from "@/components/ui/GameOptionsMenu";
+import { boardMenuOptions, boardSubtitle, coopFinishMessage } from "@/utils/ui/gameShell";
 import GameScoreboard, { ScoreEntry } from "@/components/ui/GameScoreboard";
 import GameFinishBanner from "@/components/ui/GameFinishBanner";
 import Stat from "@/components/ui/Stat";
@@ -29,9 +29,9 @@ import { useHistoryReactions } from "@/utils/hooks/useHistoryReactions";
 import { useSubmitCommand } from "@/utils/hooks/useSubmitCommand";
 import { useStagedOutcomeReveal } from "@/utils/hooks/useStagedOutcomeReveal";
 import { useResettingState } from "@/utils/hooks/useResettingState";
-import { useTurnNavigation } from "@/utils/hooks/useTurnNavigation";
+import { liveGameView, useTurnNavigation } from "@/utils/hooks/useTurnNavigation";
 import { useTurnRecap } from "@/utils/hooks/useTurnRecap";
-import { IOutbreakInfectionPhaseOutcome, OutbreakAction, OutbreakPlayEvent } from "@/utils/apiModels/GameLogic";
+import { type IGameCommand, IOutbreakInfectionPhaseOutcome, OutbreakAction, OutbreakPlayEvent } from "@/utils/apiModels/GameLogic";
 import { HAND_LIMIT, IOutbreakInfectionLogEntry, OutbreakMoveType, getLegalMoves, infectionRateFor, outOfTurnEventsHeld, stationCityIds } from "@/games/Outbreak/rules";
 import { CITIES, DISEASE_COLORS, DISEASE_COLOR_DEFS, EVENT_CARD_AIRLIFT, EVENT_CARD_GOVERNMENT_GRANT, MAX_RESEARCH_STATIONS, roleDef } from "@/games/Outbreak/board";
 import { playerColourForId } from "@/utils/ui/playerColours";
@@ -51,6 +51,75 @@ type BoardTarget =
     | { kind: 'dispatchMove'; type: OutbreakMoveType; moverUserId: string }
     | { kind: 'dispatchRelocate'; moverUserId: string }
     | OutbreakEventTargeting;
+
+type OBState = IOutbreakSpecificGameStateResponse;
+type OBPlayer = OBState['playerStates'][string];
+
+/** Whether the board's pick is the map's to make now: an event card's waits for its tray to have what it needs first. */
+function picksOnMap(target: BoardTarget): boolean {
+    if (target.kind === 'governmentGrant') return target.destination === undefined;
+    if (target.kind === 'airlift') return target.targetUserId !== undefined;
+    return true;
+}
+
+const seatOf = (gs: OBState, userId: string | undefined) => Object.values(gs.playerStates).find(p => p.userId === userId);
+
+/** Where a move of `type` takes a pawn standing in `from`, paid from `hand`. */
+const moveDestinations = (gs: OBState, from: number, hand: number[], type: OutbreakMoveType) =>
+    getLegalMoves({ currentCity: from, hand, researchStations: stationCityIds(gs.cities) })
+        .filter(m => m.type === type)
+        .map(m => m.destination);
+
+const citiesBut = (gs: OBState, city: number | undefined) => gs.cities.map((_, id) => id).filter(id => id !== city);
+
+// The cities a tap can land on, for each pick the map makes.
+const TARGET_CITIES: { [K in BoardTarget['kind']]: (gs: OBState, me: OBPlayer, target: BoardTarget & { kind: K }) => number[] } = {
+    move: (gs, me, { type }) => moveDestinations(gs, me.city, me.hand, type),
+    opsFlight: (gs, me) => citiesBut(gs, me.city),
+    dispatchMove: (gs, me, { type, moverUserId }) => {
+        const mover = seatOf(gs, moverUserId);
+        return mover ? moveDestinations(gs, mover.city, me.hand, type) : [];
+    },
+    dispatchRelocate: (gs, _, { moverUserId }) => {
+        const mover = seatOf(gs, moverUserId);
+        return mover ? Object.values(gs.playerStates).filter(p => p.userId !== mover.userId && p.city !== mover.city).map(p => p.city) : [];
+    },
+    governmentGrant: (gs) => gs.cities.flatMap((c, id) => c.station ? [] : [id]),
+    airlift: (gs, _, { targetUserId }) => citiesBut(gs, seatOf(gs, targetUserId)?.city),
+};
+
+/** What a tap on a city does: send a command, or — Government Grant with every station down — hand the pick back to the tray. */
+type CityTap = { command: IGameCommand; pending: string } | { rearm: BoardTarget };
+
+const action = (fields: Pick<OutbreakAction, 'kind' | 'destination'> & Partial<Pick<OutbreakAction, 'cardId' | 'targetUserId'>>) =>
+    Object.assign(new OutbreakAction(), fields);
+const playEvent = (fields: Pick<OutbreakPlayEvent, 'cardId' | 'destination'> & Partial<Pick<OutbreakPlayEvent, 'targetUserId'>>) =>
+    Object.assign(new OutbreakPlayEvent(), { kind: 'play' as const, ...fields });
+
+// The tap on a city, for each pick the map makes.
+const CITY_TAPS: { [K in BoardTarget['kind']]: (gs: OBState, target: BoardTarget & { kind: K }, city: number) => CityTap } = {
+    move: (_, { type }, city) => ({ command: action({ kind: type, destination: city }), pending: 'move' }),
+    opsFlight: (_, { cardId }, city) => ({ command: action({ kind: 'opsExpertFlight', destination: city, cardId }), pending: 'opsFlight' }),
+    dispatchMove: (_, { type, moverUserId }, city) => ({ command: action({ kind: type, destination: city, targetUserId: moverUserId }), pending: 'dispatchMove' }),
+    dispatchRelocate: (_, { moverUserId }, city) => ({ command: action({ kind: 'dispatcherRelocate', destination: city, targetUserId: moverUserId }), pending: 'dispatchRelocate' }),
+    governmentGrant: (gs, target, city) => stationCityIds(gs.cities).length >= MAX_RESEARCH_STATIONS
+        // All six stations are down — the tray takes over from here to
+        // pick which one to relocate, rather than the map.
+        ? { rearm: { ...target, destination: city } }
+        : { command: playEvent({ cardId: EVENT_CARD_GOVERNMENT_GRANT, destination: city }), pending: `event:governmentGrant:${city}` },
+    airlift: (_, { targetUserId }, city) => ({
+        command: playEvent({ cardId: EVENT_CARD_AIRLIFT, targetUserId: targetUserId ?? null, destination: city }),
+        pending: `event:airlift:${city}`,
+    }),
+};
+
+// ── Top-bar status line ──────────────────────────────────────────────────
+function turnLine(gs: OBState, isMyTurn: boolean, me: OBPlayer | undefined, mover: string): React.ReactNode {
+    if (!isMyTurn) return <>{mover}&apos;s move</>;
+    if (gs.phase === 'discard') return <span className="ag-hi">Discard down to {HAND_LIMIT}</span>;
+    if (gs.phase === 'forecast') return <span className="ag-hi">🔮 Forecast — set the order</span>;
+    return <><span className="ag-hi">Your move</span> · {me?.actionsLeft ?? 0} actions left</>;
+}
 
 export default function GameOutbreak({ params }: { params: Promise<{ gameid: uuidString }> }) {
     const pathName = usePathname();
@@ -86,13 +155,7 @@ export default function GameOutbreak({ params }: { params: Promise<{ gameid: uui
     // whichever point is being viewed. The crew planner (§21.6 step 13) is
     // what turns planning on — until then
     // OutbreakActions never appears while reviewing, so canPlan stays false.
-    const nav = useTurnNavigation<IOutbreakSpecificGameStateResponse>(gameId, {
-        specificGameState: gameData?.specificGameState,
-        currentTurn: gameData?.currentTurn ?? "",
-        complete: gameData?.complete ?? false,
-        winner: gameData?.winner ?? "",
-        history: gameData?.gameState?.history ?? [],
-    });
+    const nav = useTurnNavigation<IOutbreakSpecificGameStateResponse>(gameId, liveGameView(gameData));
     const recapAvailable = gameData?.recapAvailable ?? false;
 
     // "Since you were last here": the away-time narrative is the board
@@ -142,124 +205,28 @@ export default function GameOutbreak({ params }: { params: Promise<{ gameid: uui
         setHighlightedCityId(highlightedCityId === cityId ? null : cityId);
     }
 
-    const validCities = new Set<number>();
-    if (gs && me && boardTargetLive && boardTarget) {
-        if (boardTarget.kind === 'move') {
-            const legal = getLegalMoves({ currentCity: me.city, hand: me.hand, researchStations: stationCityIds(gs.cities) });
-            legal.filter(m => m.type === boardTarget.type).forEach(m => validCities.add(m.destination));
-        } else if (boardTarget.kind === 'opsFlight') {
-            gs.cities.forEach((_, id) => { if (id !== me.city) validCities.add(id); });
-        } else if (boardTarget.kind === 'dispatchMove') {
-            const mover = Object.values(gs.playerStates).find(p => p.userId === boardTarget.moverUserId);
-            if (mover) {
-                const legal = getLegalMoves({ currentCity: mover.city, hand: me.hand, researchStations: stationCityIds(gs.cities) });
-                legal.filter(m => m.type === boardTarget.type).forEach(m => validCities.add(m.destination));
-            }
-        } else if (boardTarget.kind === 'dispatchRelocate') {
-            const mover = Object.values(gs.playerStates).find(p => p.userId === boardTarget.moverUserId);
-            if (mover) {
-                Object.values(gs.playerStates).forEach(p => { if (p.userId !== mover.userId && p.city !== mover.city) validCities.add(p.city); });
-            }
-        } else if (boardTarget.kind === 'governmentGrant' && boardTarget.destination === undefined) {
-            gs.cities.forEach((c, id) => { if (!c.station) validCities.add(id); });
-        } else if (boardTarget.kind === 'airlift' && boardTarget.targetUserId !== undefined) {
-            const targetCity = Object.values(gs.playerStates).find(p => p.userId === boardTarget.targetUserId)?.city;
-            gs.cities.forEach((_, id) => { if (id !== targetCity) validCities.add(id); });
-        }
-    }
+    const onMap = boardTargetLive && boardTarget && picksOnMap(boardTarget) ? boardTarget : null;
+    const validCities = new Set(gs && me && onMap ? (TARGET_CITIES[onMap.kind] as (gs: OBState, me: OBPlayer, target: BoardTarget) => number[])(gs, me, onMap) : []);
 
     function handleCityClick(cityId: number) {
-        if (!gs || !boardTargetLive || !boardTarget) return;
-
-        if (boardTarget.kind === 'move') {
-            const cmd = new OutbreakAction();
-            cmd.kind = boardTarget.type;
-            cmd.destination = cityId;
-            submitCommand(cmd, () => setBoardTarget(null), 'move');
-            return;
-        }
-
-        if (boardTarget.kind === 'opsFlight') {
-            const cmd = new OutbreakAction();
-            cmd.kind = 'opsExpertFlight';
-            cmd.destination = cityId;
-            cmd.cardId = boardTarget.cardId;
-            submitCommand(cmd, () => setBoardTarget(null), 'opsFlight');
-            return;
-        }
-
-        if (boardTarget.kind === 'dispatchMove') {
-            const cmd = new OutbreakAction();
-            cmd.kind = boardTarget.type;
-            cmd.destination = cityId;
-            cmd.targetUserId = boardTarget.moverUserId;
-            submitCommand(cmd, () => setBoardTarget(null), 'dispatchMove');
-            return;
-        }
-
-        if (boardTarget.kind === 'dispatchRelocate') {
-            const cmd = new OutbreakAction();
-            cmd.kind = 'dispatcherRelocate';
-            cmd.destination = cityId;
-            cmd.targetUserId = boardTarget.moverUserId;
-            submitCommand(cmd, () => setBoardTarget(null), 'dispatchRelocate');
-            return;
-        }
-
-        if (boardTarget.kind === 'governmentGrant' && boardTarget.destination === undefined) {
-            if (stationCityIds(gs.cities).length >= MAX_RESEARCH_STATIONS) {
-                // All six stations are down — the tray takes over from here to
-                // pick which one to relocate, rather than the map.
-                setBoardTarget({ ...boardTarget, destination: cityId });
-                return;
-            }
-            const cmd = new OutbreakPlayEvent();
-            cmd.kind = 'play';
-            cmd.cardId = EVENT_CARD_GOVERNMENT_GRANT;
-            cmd.destination = cityId;
-            submitCommand(cmd, () => setBoardTarget(null), `event:governmentGrant:${cityId}`);
-            return;
-        }
-
-        if (boardTarget.kind === 'airlift' && boardTarget.targetUserId !== undefined) {
-            const cmd = new OutbreakPlayEvent();
-            cmd.kind = 'play';
-            cmd.cardId = EVENT_CARD_AIRLIFT;
-            cmd.targetUserId = boardTarget.targetUserId;
-            cmd.destination = cityId;
-            submitCommand(cmd, () => setBoardTarget(null), `event:airlift:${cityId}`);
-        }
+        if (!gs || !onMap) return;
+        const tap = (CITY_TAPS[onMap.kind] as (gs: OBState, target: BoardTarget, city: number) => CityTap)(gs, onMap, cityId);
+        if ('rearm' in tap) setBoardTarget(tap.rearm);
+        else submitCommand(tap.command, () => setBoardTarget(null), tap.pending);
     }
 
-    const boardTag = !boardTarget ? null
-        : boardTarget.kind === 'move' ? 'Choose a destination'
-        : boardTarget.kind === 'opsFlight' ? 'Choose a destination'
-        : boardTarget.kind === 'dispatchMove' || boardTarget.kind === 'dispatchRelocate' ? 'Choose a destination'
-        : boardTarget.kind === 'governmentGrant' && boardTarget.destination === undefined ? 'Choose a station city'
-        : boardTarget.kind === 'airlift' && boardTarget.targetUserId !== undefined ? 'Choose a destination'
-        : null;
+    // What the map is asking for, while the pick is the map's.
+    const boardTag = !boardTarget || !picksOnMap(boardTarget) ? null
+        : boardTarget.kind === 'governmentGrant' ? 'Choose a station city' : 'Choose a destination';
 
     const currentTurnUsername = nameForUserId(gameData, displayedCurrentTurn);
 
     const abandoned = abandonedGameStatus(complete, gameData?.endReason);
     const teamEnding = gameData ? finishedGameCopy(gameData) : null;
 
-    let subtitle: React.ReactNode = 'Loading…';
-    if (gs) {
-        if (abandoned) {
-            subtitle = abandoned.subtitle;
-        } else if (complete) {
-            subtitle = gameData?.endReason === 'teamloss' ? '💀 The team lost' : '🎉 The team won!';
-        } else if (isMyTurn && gs.phase === 'discard') {
-            subtitle = <span className="ag-hi">Discard down to {HAND_LIMIT}</span>;
-        } else if (isMyTurn && gs.phase === 'forecast') {
-            subtitle = <span className="ag-hi">🔮 Forecast — set the order</span>;
-        } else {
-            subtitle = isMyTurn
-                ? <><span className="ag-hi">Your move</span> · {me?.actionsLeft ?? 0} actions left</>
-                : <>{currentTurnUsername}&apos;s move</>;
-        }
-    }
+    const subtitle = boardSubtitle(gs, abandoned,
+        complete && (gameData?.endReason === 'teamloss' ? '💀 The team lost' : '🎉 The team won!'),
+        gs => turnLine(gs, isMyTurn, me, currentTurnUsername));
 
     const scoreEntries: ScoreEntry[] = gs
         ? scoreboardOrder.flatMap((userId): ScoreEntry[] => {
@@ -283,21 +250,7 @@ export default function GameOutbreak({ params }: { params: Promise<{ gameid: uui
         })
         : [];
 
-    const menuOptions: GameOption[] = [
-        ...(recap.hasRecap ? [{
-            key: 'recap',
-            label: 'Show last recap',
-            icon: '🔁',
-            onClick: recap.reshow,
-        }] : []),
-        ...(!complete ? [{
-            key: 'end',
-            label: 'End game',
-            icon: '🏳️',
-            danger: true,
-            onClick: endGame,
-        }] : []),
-    ];
+    const menuOptions = boardMenuOptions(complete, endGame, recap);
 
     // Recap intro: a standalone welcome-back screen shown before the board
     // when it's our turn and moves happened while we were away.
@@ -377,19 +330,11 @@ export default function GameOutbreak({ params }: { params: Promise<{ gameid: uui
 
             {complete && (
                 <GameFinishBanner
-                    message={abandoned
-                        ? abandoned.message
-                        : gameData?.endReason === 'teamloss'
-                            // Which §4.2 defeat it was, in the words the game
-                            // logged it in (endInTeamLoss). There are three of
-                            // them, and "the outbreak overwhelmed the team"
-                            // names none — that generic line is only the
-                            // fallback for a game that ended before the
-                            // reason was recorded.
-                            ? gameData.endDetail
-                                ? `${teamEnding}.`
-                                : 'The outbreak overwhelmed the team.'
-                            : 'The team cured every disease! 🎉'}
+                    // Which §4.2 defeat it was, in the words the game logged
+                    // it in (endInTeamLoss). There are three of them, and "the
+                    // outbreak overwhelmed the team" names none.
+                    message={abandoned ? abandoned.message : coopFinishMessage(gameData?.endReason !== 'teamloss', gameData?.endDetail, teamEnding,
+                        'The team cured every disease! 🎉', 'The outbreak overwhelmed the team.')}
                     gameId={gameId}
                     gameUrl="outbreak"
                     usernameList={usernameList}

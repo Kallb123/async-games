@@ -2,22 +2,22 @@
 import { use } from "react";
 import { FcmTokenComp } from "@/components/FirebaseForeground";
 import { usePathname } from "next/navigation";
-import { useEffect, useMemo } from "react";
+import { useMemo } from "react";
 import { uuidString } from "@/utils/apiModels/GameDataApi";
 import type { IWorldDominationGameDataResponse, IWorldDominationSpecificGameStateResponse } from "@/games/WorldDomination/apiModels";
-import { ADJACENCY, TERRITORIES, isAdjacent, connectedThroughOwnedTerritories } from "@/games/WorldDomination/board";
+import { ADJACENCY, isAdjacent, connectedThroughOwnedTerritories } from "@/games/WorldDomination/board";
 import WorldDominationBoard from "@/games/WorldDomination/components/WorldDominationBoard";
 import WorldDominationActions from "@/games/WorldDomination/components/WorldDominationActions";
 import GameShell from "@/components/ui/GameShell";
+import { boardMenuOptions, boardSubtitle, winnerLine } from "@/utils/ui/gameShell";
 import ReadOnlyPanel from "@/components/ui/ReadOnlyPanel";
-import { GameOption } from "@/components/ui/GameOptionsMenu";
 import GameScoreboard, { ScoreEntry } from "@/components/ui/GameScoreboard";
 import GameFinishBanner from "@/components/ui/GameFinishBanner";
 import { guide as worldDominationGuide } from "@/games/WorldDomination/guide";
 import TurnNavControls from "@/components/games/TurnNavControls";
 import TurnRecapScreen from "@/components/games/TurnRecapScreen";
 import { useAuthGuard } from "@/utils/hooks/useAuthGuard";
-import { useTurnNavigation } from "@/utils/hooks/useTurnNavigation";
+import { liveGameView, useTurnNavigation } from "@/utils/hooks/useTurnNavigation";
 import { useTurnRecap } from "@/utils/hooks/useTurnRecap";
 import { useEndGame } from "@/utils/hooks/useEndGame";
 import { useGameData } from "@/utils/hooks/useGameData";
@@ -48,14 +48,7 @@ export default function GameWorldDomination({ params }: { params: Promise<{ game
 
     const { submitCommand, submitting, pendingTarget } = useSubmitCommand<IWorldDominationGameDataResponse>(gameId, user, setGameData, getGameData, gameData);
 
-    const live = {
-        specificGameState: gameData?.specificGameState,
-        currentTurn: gameData?.currentTurn ?? "",
-        complete: gameData?.complete ?? false,
-        winner: gameData?.winner ?? "",
-        history: gameData?.gameState?.history ?? [],
-    };
-    const nav = useTurnNavigation<IWorldDominationSpecificGameStateResponse>(gameId, live);
+    const nav = useTurnNavigation<IWorldDominationSpecificGameStateResponse>(gameId, liveGameView(gameData));
     const recap = useTurnRecap(gameId, { viewerId: user?.id, setGameData, getGameData });
     const { endGame } = useEndGame(gameId);
 
@@ -179,19 +172,9 @@ export default function GameWorldDomination({ params }: { params: Promise<{ game
     const abandoned = abandonedGameStatus(complete, gameData?.endReason, getForfeitedByDisplayName());
 
     // ── Top-bar status line ──────────────────────────────────────────────────
-    let subtitle: React.ReactNode = 'Loading…';
-    if (gs) {
-        if (abandoned) {
-            subtitle = abandoned.subtitle;
-        } else if (complete) {
-            subtitle = currentUserWon ? '🏆 You won!' : `${getWinnerDisplayName()} won`;
-        } else {
-            const phaseLabel = PHASE_LABEL[gs.phase];
-            subtitle = isMyTurn
-                ? <><span className="ag-hi">Your move</span> · {phaseLabel} phase</>
-                : <>{currentTurnUsername}&apos;s move · {phaseLabel}</>;
-        }
-    }
+    const subtitle = boardSubtitle(gs, abandoned, complete && winnerLine(currentUserWon, getWinnerDisplayName()), gs => isMyTurn
+        ? <><span className="ag-hi">Your move</span> · {PHASE_LABEL[gs.phase]} phase</>
+        : <>{currentTurnUsername}&apos;s move · {PHASE_LABEL[gs.phase]}</>);
 
     // ── Scoreboard ────────────────────────────────────────────────────────────
     const scoreEntries: ScoreEntry[] = gs
@@ -216,21 +199,7 @@ export default function GameWorldDomination({ params }: { params: Promise<{ game
         })
         : [];
 
-    const menuOptions: GameOption[] = [
-        ...(recap.hasRecap ? [{
-            key: 'recap',
-            label: 'Show last recap',
-            icon: '🔁',
-            onClick: recap.reshow,
-        }] : []),
-        ...(!complete ? [{
-            key: 'end',
-            label: 'End game',
-            icon: '🏳️',
-            danger: true,
-            onClick: endGame,
-        }] : []),
-    ];
+    const menuOptions = boardMenuOptions(complete, endGame, recap);
 
     // The same sheet either way: on your turn the phase controls, off it the
     // cards in your hand to plan the next one against (readOnly drops the

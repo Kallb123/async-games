@@ -5,7 +5,7 @@ import { usePathname } from "next/navigation";
 import { uuidString } from "@/utils/apiModels/GameDataApi";
 import { SolitaireDraw, SolitaireMoveCard, SolitaireUndo, SolitaireAutoSolve } from "@/utils/apiModels/GameLogic";
 import GameShell from "@/components/ui/GameShell";
-import { GameOption } from "@/components/ui/GameOptionsMenu";
+import { boardMenuOptions } from "@/utils/ui/gameShell";
 import Stat from "@/components/ui/Stat";
 import ActionButton from "@/components/ui/ActionButton";
 import { useAuthGuard } from "@/utils/hooks/useAuthGuard";
@@ -76,15 +76,7 @@ export default function GameSolitaire({ params }: { params: Promise<{ gameid: uu
         subtitle = complete ? '🏆 Solved!' : `${drawLabel} · your move`;
     }
 
-    const menuOptions: GameOption[] = [
-        ...(!complete ? [{
-            key: 'end',
-            label: 'End game',
-            icon: '🏳️',
-            danger: true,
-            onClick: endGame,
-        }] : []),
-    ];
+    const menuOptions = boardMenuOptions(complete, endGame);
 
     return (
         <GameShell title="Solitaire" subtitle={subtitle} options={state ? menuOptions : undefined} busy={submitting || loadingGame} log={{ entries: gameData?.gameState?.history ?? [] }}>
