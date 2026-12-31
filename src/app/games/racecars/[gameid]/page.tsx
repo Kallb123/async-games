@@ -16,7 +16,8 @@ import { cornerStat, positionOf, rowsBehindLeader, rulesState, standings, wearSu
 import { guide as raceCarsGuide } from "@/games/RaceCars/guide";
 import { tutorial as raceCarsTutorial } from "@/games/RaceCars/tutorial";
 import GameShell from "@/components/ui/GameShell";
-import { GameOption } from "@/components/ui/GameOptionsMenu";
+import { boardMenuOptions, boardSubtitle } from "@/utils/ui/gameShell";
+import { YourMove } from "@/components/ui/YourMove";
 import GameScoreboard, { ScoreEntry } from "@/components/ui/GameScoreboard";
 import GameFinishBanner from "@/components/ui/GameFinishBanner";
 import Stat from "@/components/ui/Stat";
@@ -31,7 +32,7 @@ import { useHistoryReactions } from "@/utils/hooks/useHistoryReactions";
 import { useResettingState } from "@/utils/hooks/useResettingState";
 import { useOutcomeReveal } from "@/utils/hooks/useOutcomeReveal";
 import { useSubmitCommand } from "@/utils/hooks/useSubmitCommand";
-import { useTurnNavigation } from "@/utils/hooks/useTurnNavigation";
+import { liveGameView, useTurnNavigation } from "@/utils/hooks/useTurnNavigation";
 import { useTurnRecap } from "@/utils/hooks/useTurnRecap";
 import { playerColourForId } from "@/utils/ui/playerColours";
 import { abandonedGameStatus, isPlayersTurn, nameForUserId, scoreboardSeatOrder } from "@/utils/ui/players";
@@ -53,6 +54,51 @@ function turnPrompt(phase: IRaceCarsSpecificGameStateResponse['playerStates'][st
     if (phase === 'start') return 'lights out — roll for the start';
     if (phase === 'move' && roll !== null) return `rolled ${roll} — pick a space`;
     return 'pick a gear';
+}
+
+type RCState = IRaceCarsSpecificGameStateResponse;
+type RCDriver = RCState['playerStates'][string];
+
+/**
+ * §11 bounds the brake spend at what is in the pool and at leaving one space
+ * to drive; `RaceCarsMove` refuses anything outside that, so the screen is
+ * clamped to the same window rather than allowed to build a command the
+ * server will only throw away. None before the roll.
+ */
+function appliedBrakeOf(me: RCDriver | undefined, brake: number): number {
+    if (me?.roll == null) return 0;
+    return Math.min(brake, Math.max(0, Math.min(me.brakes, me.roll - MIN_MOVE_STEPS)));
+}
+
+/**
+ * How far the car is being asked to travel: §7 step 2's rolled move less the
+ * brakes dialled in, or §12's fixed three-space tow. Null whenever the driver
+ * isn't choosing a destination at all — not their turn, or a held turn
+ * (docs/undo.md §5), which has nothing left to decide until the hold closes.
+ */
+function legDistance(me: RCDriver, towing: boolean, appliedBrake: number): number | null {
+    if (towing) return SLIPSTREAM_STEPS;
+    return me.phase === 'move' && me.roll !== null ? me.roll - appliedBrake : null;
+}
+
+/** Where a leg of `distance` may finish — a tow's reach being `slipstreamMoveOptions` rather than the raw walk. */
+function legOptions(gs: RCState, myUserId: string, distance: number, towing: boolean) {
+    return towing ? slipstreamMoveOptions(rulesState(gs), myUserId) : moveOptions(rulesState(gs), myUserId, distance);
+}
+
+/**
+ * The tour's signals (src/games/RaceCars/tutorial.ts says what each one
+ * means). `livePhase` is the phase this driver can act in right now, if any.
+ */
+function tourFlags(me: RCDriver | undefined, livePhase: RCDriver['phase'] | undefined, isMyTurn: boolean) {
+    return {
+        canLaunch: livePhase === 'start',
+        hasLaunched: me?.startRoll != null,
+        canShift: livePhase === 'shift',
+        hasShifted: !!me && me.phase !== 'shift',
+        hasMoved: livePhase !== 'start' && livePhase !== 'shift' && livePhase !== 'move',
+        waiting: !isMyTurn,
+    };
 }
 
 export default function GameRaceCars({ params }: { params: Promise<{ gameid: uuidString }> }) {
@@ -88,13 +134,7 @@ export default function GameRaceCars({ params }: { params: Promise<{ gameid: uui
     // empty on the replay adapter for the second, harder reason — the timeline
     // route deliberately does not strip recorded randomness, so an entry there
     // would accept a driver's own chosen die.
-    const nav = useTurnNavigation<IRaceCarsSpecificGameStateResponse>(gameId, {
-        specificGameState: gameData?.specificGameState,
-        currentTurn: gameData?.currentTurn ?? "",
-        complete: gameData?.complete ?? false,
-        winner: gameData?.winner ?? "",
-        history: gameData?.gameState?.history ?? [],
-    });
+    const nav = useTurnNavigation<IRaceCarsSpecificGameStateResponse>(gameId, liveGameView(gameData));
     const recapAvailable = gameData?.recapAvailable ?? false;
 
     // "Since you were last here": the away-time narrative is the order
@@ -139,23 +179,9 @@ export default function GameRaceCars({ params }: { params: Promise<{ gameid: uui
     // never carry into the next roll.
     const [brake, setBrake] = useResettingState(0, `${displayedCurrentTurn}:${me?.roll ?? ''}`);
 
-    // §11 bounds the spend at what is in the pool and at leaving one space to
-    // drive; `RaceCarsMove` refuses anything outside that, so the screen is
-    // clamped to the same window rather than allowed to build a command the
-    // server will only throw away.
-    const appliedBrake = me?.roll == null ? 0 : Math.min(brake, Math.max(0, Math.min(me.brakes, me.roll - MIN_MOVE_STEPS)));
-
-    // How far the car is being asked to travel right now: §7 step 2's rolled
-    // move less the brakes dialled in, or §12's fixed three-space tow. Null
-    // whenever this driver is not choosing a destination at all.
+    const appliedBrake = appliedBrakeOf(me, brake);
     const towing = !!me && isMyTurn && me.phase === 'slipstream';
-    // docs/undo.md §5: a held turn has nothing left to decide until the hold
-    // closes, so it reaches no destination at all — same as not being this
-    // driver's turn.
-    const distance = !gs || !me || !isMyTurn || holdOpen ? null
-        : towing ? SLIPSTREAM_STEPS
-        : me.phase === 'move' && me.roll !== null ? me.roll - appliedBrake
-        : null;
+    const distance = gs && me && isMyTurn && !holdOpen ? legDistance(me, towing, appliedBrake) : null;
 
     // Where this leg may finish, straight off the same pure rules the commands
     // validate against (§23.4) — so a space the board offers is a space the
@@ -166,9 +192,7 @@ export default function GameRaceCars({ params }: { params: Promise<{ gameid: uui
     // reach is `slipstreamMoveOptions` rather than the raw walk: a destination
     // that carries the car into a corner it is not already in with no brake
     // left to pay for it is not a space this driver may legally tap (§12).
-    const options = !gs || distance === null ? null
-        : towing ? slipstreamMoveOptions(rulesState(gs), myUserId)
-        : moveOptions(rulesState(gs), myUserId, distance);
+    const options = gs && distance !== null ? legOptions(gs, myUserId, distance, towing) : null;
     const validSpaces = new Set((options?.spaces ?? []).map(space => spaceKey(space.row, space.lane)));
     const unavoidableOilSpaces = gs && distance !== null ? unavoidableOilDestinations(rulesState(gs), myUserId, distance) : new Set<string>();
 
@@ -190,19 +214,11 @@ export default function GameRaceCars({ params }: { params: Promise<{ gameid: uui
         submitCommand(command, undefined, `move:${row}:${lane}`);
     }
 
-    // The tour's signals (src/games/RaceCars/tutorial.ts says what each one
-    // means). The step list freezes on whichever of them hold when the tour
-    // opens; after that only the current step's `advanceOn` is watched.
-    // `livePhase` is the phase this driver can act in right now, if any.
+    // The tour's signals (tourFlags). The step list freezes on whichever of
+    // them hold when the tour opens; after that only the current step's
+    // `advanceOn` is watched.
     const livePhase = isMyTurn && !holdOpen ? me?.phase : undefined;
-    const tutorial = tutorialRun(raceCarsTutorial, {
-        canLaunch: livePhase === 'start',
-        hasLaunched: me?.startRoll != null,
-        canShift: livePhase === 'shift',
-        hasShifted: !!me && me.phase !== 'shift',
-        hasMoved: livePhase !== 'start' && livePhase !== 'shift' && livePhase !== 'move',
-        waiting: !isMyTurn,
-    }, { active: nav.isLive && !complete });
+    const tutorial = tutorialRun(raceCarsTutorial, tourFlags(me, livePhase, isMyTurn), { active: nav.isLive && !complete });
     // A getaway or a move taken during the tour would otherwise swap the whole
     // board — tour and all — for its reveal, and the tour would start over when
     // the board came back. The reveal waits instead, and shows when the tour
@@ -213,22 +229,14 @@ export default function GameRaceCars({ params }: { params: Promise<{ gameid: uui
     const abandoned = abandonedGameStatus(complete, gameData?.endReason);
     const order = gs ? standings(gs) : [];
 
-    let subtitle: React.ReactNode = 'Loading…';
-    if (gs) {
-        if (abandoned) {
-            subtitle = abandoned.subtitle;
-        } else if (complete) {
-            subtitle = `🏁 ${nameForUserId(gameData, gameData?.winner)} takes the flag`;
-        } else if (isMyTurn) {
-            subtitle = <><span className="ag-hi">Your move</span> · {turnPrompt(me?.phase, me?.roll ?? null, towing)}</>;
-        } else {
+    const subtitle = boardSubtitle(gs, abandoned, complete && `🏁 ${nameForUserId(gameData, gameData?.winner)} takes the flag`,
+        gs => isMyTurn
+            ? <YourMove>{turnPrompt(me?.phase, me?.roll ?? null, towing)}</YourMove>
             // `round` is 1-based from the grid (§6a's startup round is round
             // one), so it is printed as it stands: a screen that added one
             // would call the start "round 2" while the turn sheet, the log and
             // the guide all call it the first.
-            subtitle = <>{currentTurnUsername}&apos;s move · round {gs.round}</>;
-        }
-    }
+            : <>{currentTurnUsername}&apos;s move · round {gs.round}</>);
 
     const scoreEntries: ScoreEntry[] = gs
         ? scoreboardOrder.flatMap((userId): ScoreEntry[] => {
@@ -256,21 +264,7 @@ export default function GameRaceCars({ params }: { params: Promise<{ gameid: uui
         })
         : [];
 
-    const menuOptions: GameOption[] = [
-        ...(recap.hasRecap ? [{
-            key: 'recap',
-            label: 'Show last recap',
-            icon: '🔁',
-            onClick: recap.reshow,
-        }] : []),
-        ...(!complete ? [{
-            key: 'end',
-            label: 'End game',
-            icon: '🏳️',
-            danger: true,
-            onClick: endGame,
-        }] : []),
-    ];
+    const menuOptions = boardMenuOptions(complete, endGame, recap);
 
     const gap = gs && me ? rowsBehindLeader(gs, myUserId) : 0;
     const corner = gs && me ? cornerStat(gs, myUserId) : null;

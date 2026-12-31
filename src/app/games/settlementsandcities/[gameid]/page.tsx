@@ -12,9 +12,10 @@ import SettlementsAndCitiesBoard from "@/games/SettlementsAndCities/components/S
 import SettlementsAndCitiesActions, { SACBoardMode } from "@/games/SettlementsAndCities/components/SettlementsAndCitiesActions";
 import SACTradeOffers from "@/games/SettlementsAndCities/components/SACTradeOffers";
 import GameShell from "@/components/ui/GameShell";
+import { boardMenuOptions, boardSubtitle, winnerBanner, winnerLine } from "@/utils/ui/gameShell";
+import { YourMove } from "@/components/ui/YourMove";
 import RollReadout from "@/components/ui/RollReadout";
 import ReadOnlyPanel from "@/components/ui/ReadOnlyPanel";
-import { GameOption } from "@/components/ui/GameOptionsMenu";
 import GameScoreboard, { ScoreEntry } from "@/components/ui/GameScoreboard";
 import GameFinishBanner from "@/components/ui/GameFinishBanner";
 import { guide as settlementsAndCitiesGuide } from "@/games/SettlementsAndCities/guide";
@@ -23,7 +24,7 @@ import { tourOnScreen, tutorialRun } from "@/utils/ui/gameTutorials";
 import TurnNavControls from "@/components/games/TurnNavControls";
 import TurnRecapScreen from "@/components/games/TurnRecapScreen";
 import { useAuthGuard } from "@/utils/hooks/useAuthGuard";
-import { useTurnNavigation } from "@/utils/hooks/useTurnNavigation";
+import { liveGameView, useTurnNavigation } from "@/utils/hooks/useTurnNavigation";
 import { useTurnRecap } from "@/utils/hooks/useTurnRecap";
 import { useEndGame } from "@/utils/hooks/useEndGame";
 import { useGameData } from "@/utils/hooks/useGameData";
@@ -143,20 +144,11 @@ function turnLine(gs: SACState, isMyTurn: boolean, mover: string): React.ReactNo
     if (!isMyTurn) return <>{mover}&apos;s move</>;
     return gs.hasRolled
         ? <>You rolled <b>{gs.lastRoll}</b> · build or end turn</>
-        : <><span className="ag-hi">Your move</span> · roll the dice</>;
+        : <YourMove>roll the dice</YourMove>;
 }
 
-interface Standing {
-    abandoned: ReturnType<typeof abandonedGameStatus>;
-    complete: boolean;
-    won: boolean;
-    winnerName: string;
-}
-
-function subtitleOf(gs: SACState | undefined, { abandoned, complete, won, winnerName }: Standing, isMyTurn: boolean, mover: string): React.ReactNode {
-    if (!gs) return 'Loading…';
-    if (abandoned) return abandoned.subtitle;
-    if (complete) return won ? '🏆 You won!' : `${winnerName} won`;
+/** The turn line, and the expansions in play after it. */
+function playingLine(gs: SACState, isMyTurn: boolean, mover: string): React.ReactNode {
     const turnText = turnLine(gs, isMyTurn, mover);
     const expansionNames = enabledExpansionNames(normaliseExpansions(gs.expansions));
     return expansionNames.length > 0 ? <>{turnText} · {expansionNames.join(' + ')}</> : turnText;
@@ -305,14 +297,7 @@ export default function GameSettlementsAndCities({ params }: { params: Promise<{
     // Turn recap: replay past turns and render the reconstructed board read-only.
     // While reviewing (nav not live) `gs` is the historical snapshot rather than
     // the live state, and interactive controls are disabled.
-    const live = {
-        specificGameState: gameData?.specificGameState,
-        currentTurn: gameData?.currentTurn ?? "",
-        complete: gameData?.complete ?? false,
-        winner: gameData?.winner ?? "",
-        history: gameData?.gameState?.history ?? [],
-    };
-    const nav = useTurnNavigation<ISACSpecificGameStateResponse>(gameId, live);
+    const nav = useTurnNavigation<ISACSpecificGameStateResponse>(gameId, liveGameView(gameData));
     const recapAvailable = gameData?.recapAvailable ?? false;
 
     // "Since you were last here": on open, if opponents moved since our last turn,
@@ -399,27 +384,13 @@ export default function GameSettlementsAndCities({ params }: { params: Promise<{
     const abandoned = abandonedGameStatus(complete, gameData?.endReason, playerName(gameData?.forfeitedBy));
     const enabledExpansionIds = gs ? SAC_EXPANSION_IDS.filter(id => normaliseExpansions(gs.expansions)[id]) : [];
 
-    const subtitle = subtitleOf(gs, { abandoned, complete, won: currentUserWon, winnerName }, isMyTurn, playerName(displayedCurrentTurn));
+    const subtitle = boardSubtitle(gs, abandoned, complete && winnerLine(currentUserWon, winnerName), gs => playingLine(gs, isMyTurn, playerName(displayedCurrentTurn)));
     const seating: Seating | null = gs ? { gs, me: myUserId, currentTurn: displayedCurrentTurn, complete, colour: colorForOwner } : null;
     const scoreEntries = seating ? scoreboardOrder.flatMap(userId => scoreEntryOf(userId, seating)) : [];
     const rollParts = sacRollChangeParts(gs?.lastRollChanges, (userId) =>
         userId === myUserId ? 'You' : playerName(userId));
 
-    const menuOptions: GameOption[] = [
-        ...(recap.hasRecap ? [{
-            key: 'recap',
-            label: 'Show last recap',
-            icon: '🔁',
-            onClick: recap.reshow,
-        }] : []),
-        ...(!complete ? [{
-            key: 'end',
-            label: 'End game',
-            icon: '🏳️',
-            danger: true,
-            onClick: endGame,
-        }] : []),
-    ];
+    const menuOptions = boardMenuOptions(complete, endGame, recap);
 
     // Recap intro: a standalone welcome-back screen shown before the board when
     // it's our turn and moves happened while we were away.
@@ -445,7 +416,7 @@ export default function GameSettlementsAndCities({ params }: { params: Promise<{
                 <GameFinishBanner
                     message={abandoned
                         ? abandoned.message
-                        : currentUserWon ? 'You won! 🎉' : `${winnerName} won! Better luck next time.`}
+                        : winnerBanner(currentUserWon, winnerName)}
                     gameId={gameId}
                     gameUrl="settlementsandcities"
                     usernameList={usernameList}

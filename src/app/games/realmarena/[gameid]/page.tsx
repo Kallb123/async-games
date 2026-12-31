@@ -31,7 +31,8 @@ import type { ICommandResponse } from "@/app/api/game/command/route";
 import TurnNavControls from "@/components/games/TurnNavControls";
 import TurnRecapScreen from "@/components/games/TurnRecapScreen";
 import GameShell from "@/components/ui/GameShell";
-import { GameOption } from "@/components/ui/GameOptionsMenu";
+import { boardMenuOptions, boardSubtitle, winnerLine } from "@/utils/ui/gameShell";
+import { YourMove } from "@/components/ui/YourMove";
 import GameScoreboard, { ScoreEntry } from "@/components/ui/GameScoreboard";
 import GameFinishBanner from "@/components/ui/GameFinishBanner";
 import RealmArenaTeamHealth from "@/games/RealmArena/components/RealmArenaTeamHealth";
@@ -46,7 +47,7 @@ import { usePrefersReducedMotion } from "@/utils/hooks/usePrefersReducedMotion";
 import { useResettingState } from "@/utils/hooks/useResettingState";
 import { useScrollIntoViewOnOpen } from "@/utils/hooks/useScrollIntoViewOnOpen";
 import { useSubmitCommand } from "@/utils/hooks/useSubmitCommand";
-import { useTurnNavigation } from "@/utils/hooks/useTurnNavigation";
+import { liveGameView, useTurnNavigation } from "@/utils/hooks/useTurnNavigation";
 import { useTurnRecap } from "@/utils/hooks/useTurnRecap";
 import { RealmArenaAct, RealmArenaEndTurn, RealmArenaMuster, RealmArenaUndo } from "@/utils/apiModels/GameLogic";
 import { tutorialRun } from "@/utils/ui/gameTutorials";
@@ -75,14 +76,18 @@ function subtitleOf(
     ending: BattleEnding,
     turn: { complete: boolean; mustering: boolean; isMyTurn: boolean; currentTurnName: string; mover: string; warbandMoving: boolean },
 ): React.ReactNode {
-    if (!gs) return 'Loading…';
-    if (ending.abandoned) return ending.abandoned.subtitle;
-    if (turn.complete && ending.coop) return `${ending.teamWon ? '🏆 ' : ''}${ending.teamEnding()}`;
-    if (turn.complete) return ending.currentUserWon ? '🏆 You won!' : `${ending.winnerName} won`;
-    if (turn.mustering) return turn.isMyTurn ? <><span className="ag-hi">Your move</span> · muster your squad</> : <>{turn.currentTurnName} is mustering</>;
-    const round = `round ${gs.round} of ${gs.battleRounds}`;
-    if (turn.isMyTurn) return <><span className="ag-hi">Your move</span> · {round}</>;
-    return turn.warbandMoving ? <>{turn.mover} is moving… · {round}</> : <>{turn.mover}&apos;s move · {round}</>;
+    return boardSubtitle(gs, ending.abandoned, turn.complete && endingLine(ending), gs => {
+        if (turn.mustering) return turn.isMyTurn ? <YourMove>muster your squad</YourMove> : <>{turn.currentTurnName} is mustering</>;
+        const round = `round ${gs.round} of ${gs.battleRounds}`;
+        if (turn.isMyTurn) return <YourMove>{round}</YourMove>;
+        return turn.warbandMoving ? <>{turn.mover} is moving… · {round}</> : <>{turn.mover}&apos;s move · {round}</>;
+    });
+}
+
+/** How a finished battle ended, as the title's subtitle tells it: for the whole team in co-op (§29.5). */
+function endingLine(ending: BattleEnding): string {
+    if (ending.coop) return `${ending.teamWon ? '🏆 ' : ''}${ending.teamEnding()}`;
+    return winnerLine(ending.currentUserWon, ending.winnerName);
 }
 
 /** What the finish banner says once the battle is over. */
@@ -171,13 +176,7 @@ export default function GameRealmArena({ params }: { params: Promise<{ gameid: u
     // Planning is out by design (§17.3 PR 8): every attack worth planning
     // needs a roll, and the turn sheet already shows the odds of one before
     // it's sent. So the review steps back through the match, and no further.
-    const nav = useTurnNavigation<IRealmArenaSpecificGameStateResponse, IRealmArenaStepOutcome>(gameId, {
-        specificGameState: gameData?.specificGameState,
-        currentTurn: gameData?.currentTurn ?? '',
-        complete: gameData?.complete ?? false,
-        winner: gameData?.winner ?? '',
-        history: gameData?.gameState?.history ?? [],
-    }, {
+    const nav = useTurnNavigation<IRealmArenaSpecificGameStateResponse, IRealmArenaStepOutcome>(gameId, liveGameView(gameData), {
         // Play rests on a step until the page says it has played, every part
         // of an End turn included (`stepEnded`, below): the board says when
         // each part has, so play never moves on before it has.
@@ -548,21 +547,7 @@ export default function GameRealmArena({ params }: { params: Promise<{ gameid: u
     // In fog of war, nobody seen there isn't nobody there (§27).
     const centre = holders.length === 0 ? (centreInSight(battle, myUserId) ? 'Empty' : 'Unseen') : holders.length > 1 ? 'Contested' : capitalise(playerName(holders[0]));
 
-    const menuOptions: GameOption[] = [
-        ...(recap.hasRecap ? [{
-            key: 'recap',
-            label: 'Show last recap',
-            icon: '🔁',
-            onClick: recap.reshow,
-        }] : []),
-        ...(!complete ? [{
-            key: 'end',
-            label: 'End game',
-            icon: '🏳️',
-            danger: true,
-            onClick: endGame,
-        }] : []),
-    ];
+    const menuOptions = boardMenuOptions(complete, endGame, recap);
 
     if (recap.show) {
         return (

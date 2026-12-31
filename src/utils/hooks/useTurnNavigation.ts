@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { IGameCommand } from "@/utils/apiModels/GameLogic";
-import { IHistoryEntryResponse } from "@/utils/apiModels/GameDataApi";
+import type { IGameDataResponse, IHistoryEntryResponse } from "@/utils/apiModels/GameDataApi";
 import { withFullHistories, WithHistoryDelta } from "@/utils/games/historyDelta";
 import { REQUEST_TIMEOUT_MS } from "./fetchWithSessionRetry";
 
@@ -99,6 +99,19 @@ export interface LiveGameView<TState> {
     complete: boolean;
     winner: string;
     history: IHistoryEntryResponse[];
+}
+
+/** A board's live view, off the game data it fetched: before that has loaded, no state, nobody's turn and unfinished. */
+export function liveGameView<TState>(
+    gameData: (Pick<IGameDataResponse, "currentTurn" | "complete" | "winner" | "gameState"> & { specificGameState: TState }) | null | undefined,
+): LiveGameView<TState> {
+    return {
+        specificGameState: gameData?.specificGameState,
+        currentTurn: gameData?.currentTurn ?? "",
+        complete: gameData?.complete ?? false,
+        winner: gameData?.winner ?? "",
+        history: gameData?.gameState?.history ?? [],
+    };
 }
 
 // Shared navigation model behind both turn recap (stepping back through the

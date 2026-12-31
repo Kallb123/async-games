@@ -171,7 +171,11 @@ out. A second copy is the signal to extract the first one.
   name, art, accent, players), `gameThemes.ts` (the themes each game can be
   played in — see [`docs/game-themes.md`](./docs/game-themes.md)),
   `avatar.ts` (deterministic avatar colours),
-  `players.ts` (opponent summaries), `mapEdges.ts` (the wrap geometry `MapEdges`
+  `players.ts` (opponent summaries), `gameShell.ts` (what every board page
+  hands `GameShell`: the line under the title, the ⋮ menu's rows, and the
+  win/loss copy of the top bar and the finish banner — the line on the
+  viewer's own turn is the `YourMove` component, or `ActionsTurnLine` for a
+  co-op game played in actions), `mapEdges.ts` (the wrap geometry `MapEdges`
   draws), `mapLabels.ts` (the label placement `MapLabelLayer` draws),
   `isometric.ts` (the 2:1 projection of a square grid whose squares stand at
   different heights — Realm Arena's board draws its battlefield through it:
@@ -184,6 +188,8 @@ out. A second copy is the signal to extract the first one.
   skipped, over at its end).
 - `src/utils/hooks/` — shared stateful logic, e.g. `usePlayerList` (the
   "who's playing" invite picker used by every game-setup screen),
+  `useTurnNavigation` (the turn scrubber every board has, fed the game as it
+  stands now by `liveGameView(gameData)` rather than a hand-built object),
   `usePlayback` — the one frame loop for whatever a board plays: a board mounts
   `PlaybackProvider` round what it draws, and everything that moves reads the
   time with `usePlaybackFrame`, setting its own SVG attributes (or a WebGL scene) through a ref

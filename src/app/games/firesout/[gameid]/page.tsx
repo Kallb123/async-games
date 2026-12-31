@@ -9,7 +9,7 @@ import FiresOutBoard from "@/games/FiresOut/components/FiresOutBoard";
 import FiresOutActions, { FiresOutBoardMode } from "@/games/FiresOut/components/FiresOutActions";
 import FiresOutAdvanceFireResult, { AdvanceFireDisplay, buildAdvanceFireDisplay } from "@/games/FiresOut/components/FiresOutAdvanceFireResult";
 import GameShell from "@/components/ui/GameShell";
-import { GameOption } from "@/components/ui/GameOptionsMenu";
+import { boardMenuOptions, boardSubtitle, coopFinishMessage } from "@/utils/ui/gameShell";
 import GameScoreboard, { ScoreEntry } from "@/components/ui/GameScoreboard";
 import GameFinishBanner from "@/components/ui/GameFinishBanner";
 import ReadOnlyPanel from "@/components/ui/ReadOnlyPanel";
@@ -24,7 +24,7 @@ import { useHistoryReactions } from "@/utils/hooks/useHistoryReactions";
 import { useManualEndTurnHold } from "@/utils/hooks/useManualEndTurnHold";
 import { useSubmitCommand } from "@/utils/hooks/useSubmitCommand";
 import { useResettingState } from "@/utils/hooks/useResettingState";
-import { useTurnNavigation } from "@/utils/hooks/useTurnNavigation";
+import { liveGameView, useTurnNavigation } from "@/utils/hooks/useTurnNavigation";
 import { useTurnRecap } from "@/utils/hooks/useTurnRecap";
 import { guide as firesOutGuide } from "@/games/FiresOut/guide";
 import { figureIdentity, isSoloCrew } from "@/games/FiresOut/figures";
@@ -46,7 +46,77 @@ import {
     totalDamage,
     VehicleId,
 } from "@/games/FiresOut/rules";
-import { abandonedGameStatus, finishedGameCopy, isPlayersTurn, nameForUserId, reorderAllByIds, scoreboardSeatOrder } from "@/utils/ui/players";
+import { abandonedGameStatus, isPlayersTurn, nameForUserId, reorderAllByIds, scoreboardSeatOrder } from "@/utils/ui/players";
+
+type FOState = IFiresOutSpecificGameStateResponse;
+type FOFigure = FOState['firefighters'][number];
+
+/**
+ * §8, §11: what a plain (non-Paramedic) 'move' with carry:true would pick up
+ * leaving `space` — a revealed victim takes priority over a hazmat sharing
+ * the same space, matching applyMove's own pickup priority (FiresOutLogic.ts).
+ * Null once already carrying/escorting something, or when there's nothing
+ * here to pick up at all.
+ */
+function carryPickup(carrying: boolean, space: FOState['spaces'][number] | null): 'victim' | 'hazmat' | null {
+    if (carrying) return null;
+    if (space?.poi?.revealed && space.poi.victim) return 'victim';
+    return space?.hazmat ? 'hazmat' : null;
+}
+
+/**
+ * §12.1: which vehicle (if either) `ff` is standing at — the only thing that
+ * decides what 'drive' can target and which vehicle the command names (§17.6
+ * step 9).
+ */
+function vehicleAt(gs: FOState, ff: FOFigure): VehicleId | null {
+    if (ff.space === gs.engine) return 'engine';
+    return ff.space === gs.ambulance ? 'ambulance' : null;
+}
+
+/** What a mode's targets are worked out from: the active figure, the one a move moves, and whether it carries. */
+interface Aim {
+    gs: FOState;
+    ff: FOFigure;
+    mover: FOFigure;
+    carry: boolean;
+}
+
+// The spaces each mode can target. Drive is from the vehicle the active
+// figure stands at, and only 'move' is ever directed (§11's table: command
+// AP funds moving a teammate, not driving).
+const MODE_TARGETS: Record<FiresOutBoardMode, (aim: Aim) => number[]> = {
+    move: ({ gs, mover, carry }) => legalMoveTargets(gs.spaces, gs.edges, mover, carry),
+    door: ({ gs, ff }) => legalDoorTargets(gs.edges, ff),
+    extinguish: ({ gs, ff }) => legalExtinguishTargets(gs.spaces, ff),
+    chop: ({ gs, ff }) => legalChopTargets(gs.edges, ff),
+    drive: ({ gs, ff }) => {
+        const vehicle = vehicleAt(gs, ff);
+        return vehicle ? legalDriveTargets(ff, gs, vehicle) : [];
+    },
+    deckGun: ({ gs, ff }) => legalDeckGunTargets(gs.firefighters, ff, gs.engine),
+    reveal: ({ gs, ff }) => legalRevealTargets(gs.spaces, ff),
+};
+const MODES = Object.keys(MODE_TARGETS) as FiresOutBoardMode[];
+/** The modes only the experienced rules have (§12). */
+const EXPERIENCED_MODES: ReadonlySet<FiresOutBoardMode> = new Set(['drive', 'deckGun', 'reveal']);
+
+/** How many targets each mode has, for its button: none for a mode the rules being played don't have. */
+function targetCountsOf(aim: Aim | null, experienced: boolean): Record<FiresOutBoardMode, number> {
+    return Object.fromEntries(MODES.map(mode =>
+        [mode, aim && (experienced || !EXPERIENCED_MODES.has(mode)) ? MODE_TARGETS[mode](aim).length : 0])) as Record<FiresOutBoardMode, number>;
+}
+
+const CARRYING_LABEL: Record<'victim' | 'hazmat' | 'escort', string> = {
+    victim: '🧍 carrying', hazmat: '☣️ carrying', escort: '🚶 escorting',
+};
+
+/** A figure's scoreboard line: its specialist under the experienced rules, its AP, and what it carries. */
+const crewLine = (ff: FOFigure, experienced: boolean) => [
+    experienced ? specialistDef(ff.specialist).label : null,
+    `${ff.apLeft} AP${ff.bankedAp > 0 ? ` · ${ff.bankedAp} banked` : ''}`,
+    ff.carrying ? CARRYING_LABEL[ff.carrying] : null,
+].filter(Boolean).join(' · ');
 
 // fires-out-gdd.md §17.6 step 5 (board), step 11 (turn recap). The crew
 // planner is still a later step (13) — useTurnNavigation is wired with
@@ -70,13 +140,7 @@ export default function GameFiresOut({ params }: { params: Promise<{ gameid: uui
     // is what turns planning on — until then FiresOutActions never appears
     // while reviewing, so canPlan stays false (isMyTurn below already gates
     // every submit handler on nav.isLive).
-    const nav = useTurnNavigation<IFiresOutSpecificGameStateResponse>(gameId, {
-        specificGameState: gameData?.specificGameState,
-        currentTurn: gameData?.currentTurn ?? "",
-        complete: gameData?.complete ?? false,
-        winner: gameData?.winner ?? "",
-        history: gameData?.gameState?.history ?? [],
-    });
+    const nav = useTurnNavigation<IFiresOutSpecificGameStateResponse>(gameId, liveGameView(gameData));
     const recapAvailable = gameData?.recapAvailable ?? false;
 
     // "Since you were last here": the fire advanced once per crewmate since
@@ -134,53 +198,18 @@ export default function GameFiresOut({ params }: { params: Promise<{ gameid: uui
     const mover = (directing !== null && gs?.firefighters[directing]) || activeFf;
 
     const carrying = !!mover?.carrying;
-    const ownSpace = gs && mover ? gs.spaces[mover.space] : null;
-    // §8, §11: what a plain (non-Paramedic) 'move' with carry:true would pick
-    // up leaving this space — a revealed victim takes priority over a hazmat
-    // sharing the same space, matching applyMove's own pickup priority
-    // (FiresOutLogic.ts). Null once already carrying/escorting something, or
-    // when there's nothing here to pick up at all.
-    const carryToggleKind: 'victim' | 'hazmat' | null =
-        carrying ? null
-            : ownSpace?.poi?.revealed && ownSpace.poi.victim ? 'victim'
-                : ownSpace?.hazmat ? 'hazmat'
-                    : null;
+    const carryToggleKind = carryPickup(carrying, gs && mover ? gs.spaces[mover.space] : null);
     const showCarryToggle = carryToggleKind !== null;
 
     const experienced = gs?.ruleset === 'experienced';
-    // §12.1: which vehicle (if either) the active figure is standing at right
-    // now — the only thing that decides what 'drive' can target and which
-    // vehicle the command names (§17.6 step 9). Never directed — only 'move'
-    // can be (§11's table: command AP funds moving a teammate, not driving).
-    const vehicleHere: VehicleId | null =
-        !gs || !activeFf ? null
-            : activeFf.space === gs.engine ? 'engine'
-                : activeFf.space === gs.ambulance ? 'ambulance'
-                    : null;
-    // Where 'drive' can put the vehicle the active figure is standing at.
-    const driveTargets: number[] = !gs || !activeFf || !vehicleHere ? [] : legalDriveTargets(activeFf, gs, vehicleHere);
+    // Never directed — only 'move' can be (MODE_TARGETS).
+    const vehicleHere = gs && activeFf ? vehicleAt(gs, activeFf) : null;
 
-    const targetCounts = { move: 0, door: 0, extinguish: 0, chop: 0, drive: 0, deckGun: 0, reveal: 0 };
-    let validSpaces = new Set<number>();
-    if (gs && activeFf && mover && isMyTurn) {
-        targetCounts.move = legalMoveTargets(gs.spaces, gs.edges, mover, carrying || (showCarryToggle && carryOnMove)).length;
-        targetCounts.door = legalDoorTargets(gs.edges, activeFf).length;
-        targetCounts.extinguish = legalExtinguishTargets(gs.spaces, activeFf).length;
-        targetCounts.chop = legalChopTargets(gs.edges, activeFf).length;
-        if (experienced) {
-            targetCounts.drive = driveTargets.length;
-            targetCounts.deckGun = legalDeckGunTargets(gs.firefighters, activeFf, gs.engine).length;
-            targetCounts.reveal = legalRevealTargets(gs.spaces, activeFf).length;
-        }
-
-        if (mode === 'move') validSpaces = new Set(legalMoveTargets(gs.spaces, gs.edges, mover, carrying || (showCarryToggle && carryOnMove)));
-        else if (mode === 'door') validSpaces = new Set(legalDoorTargets(gs.edges, activeFf));
-        else if (mode === 'extinguish') validSpaces = new Set(legalExtinguishTargets(gs.spaces, activeFf));
-        else if (mode === 'chop') validSpaces = new Set(legalChopTargets(gs.edges, activeFf));
-        else if (mode === 'drive') validSpaces = new Set(driveTargets);
-        else if (mode === 'deckGun') validSpaces = new Set(legalDeckGunTargets(gs.firefighters, activeFf, gs.engine));
-        else if (mode === 'reveal') validSpaces = new Set(legalRevealTargets(gs.spaces, activeFf));
-    }
+    const aim: Aim | null = gs && activeFf && mover && isMyTurn
+        ? { gs, ff: activeFf, mover, carry: carrying || (showCarryToggle && carryOnMove) }
+        : null;
+    const targetCounts = targetCountsOf(aim, experienced);
+    const validSpaces = new Set(aim && mode ? MODE_TARGETS[mode](aim) : []);
 
     // §11, §17.6 step 10: treat, on-site hazmat disposal and crew change all
     // target the active firefighter's own space (or nothing) rather than a
@@ -206,24 +235,9 @@ export default function GameFiresOut({ params }: { params: Promise<{ gameid: uui
         submitCommand(command, () => { setMode(null); }, `space:${space}`);
     }
 
-    function handleTreat() {
-        const command = new FiresOutAction();
-        command.kind = 'treat';
-        submitCommand(command, undefined, 'treat');
-    }
-
-    function handleDisposeHazmat() {
-        const command = new FiresOutAction();
-        command.kind = 'disposeHazmat';
-        submitCommand(command, undefined, 'disposeHazmat');
-    }
-
-    function handleCrewChange(specialist: SpecialistId) {
-        const command = new FiresOutAction();
-        command.kind = 'crewChange';
-        command.specialist = specialist;
-        submitCommand(command, undefined, 'crewChange');
-    }
+    /** An action on the active figure's own space, sent from its button in FiresOutActions. */
+    const sendOwnSpaceAction = (kind: 'treat' | 'disposeHazmat' | 'crewChange', specialist?: SpecialistId) =>
+        submitCommand(Object.assign(new FiresOutAction(), { kind }, specialist ? { specialist } : {}), undefined, kind);
 
     // docs/undo.md: puts the board back as it was before the last action, so
     // whatever the board was armed for goes with it.
@@ -264,9 +278,6 @@ export default function GameFiresOut({ params }: { params: Promise<{ gameid: uui
         }, 'endTurn');
     }
 
-    const carryingLabel: Record<'victim' | 'hazmat' | 'escort', string> = {
-        victim: '🧍 carrying', hazmat: '☣️ carrying', escort: '🚶 escorting',
-    };
     // §17.6 step 5: the crew roster is one pill per *figure*, so a solitaire
     // crew gets one each rather than one for the lot — which is why this goes
     // through reorderAllByIds rather than reorderByIds, whose one-item-per-id
@@ -284,11 +295,7 @@ export default function GameFiresOut({ params }: { params: Promise<{ gameid: uui
                 id: `ff-${index}`,
                 name,
                 color: colour,
-                sub: [
-                    experienced ? specialistDef(ff.specialist).label : null,
-                    `${ff.apLeft} AP${ff.bankedAp > 0 ? ` · ${ff.bankedAp} banked` : ''}`,
-                    ff.carrying ? carryingLabel[ff.carrying] : null,
-                ].filter(Boolean).join(' · '),
+                sub: crewLine(ff, experienced),
                 score: ff.apLeft,
                 // Every pill on a solo board is the viewer's, so the "your
                 // seat" tint would say nothing there; the active ring is what
@@ -318,32 +325,11 @@ export default function GameFiresOut({ params }: { params: Promise<{ gameid: uui
     const showBoard = !!gs && !recap.loading;
 
     const abandoned = abandonedGameStatus(complete, gameData?.endReason, nameForUserId(gameData, gameData?.forfeitedBy));
-    const teamEnding = gameData ? finishedGameCopy(gameData) : null;
 
-    let subtitle: React.ReactNode = 'Loading…';
-    if (gameData) {
-        subtitle = abandoned
-            ? abandoned.subtitle
-            : complete
-                ? 'Game over'
-                : isMyTurn ? "Your turn" : `${nameForUserId(gameData, displayedCurrentTurn)}'s turn`;
-    }
+    const subtitle = boardSubtitle(gameData, abandoned, complete && 'Game over',
+        data => isMyTurn ? "Your turn" : `${nameForUserId(data, displayedCurrentTurn)}'s turn`);
 
-    const menuOptions: GameOption[] = [
-        ...(recap.hasRecap ? [{
-            key: 'recap',
-            label: 'Show last recap',
-            icon: '🔁',
-            onClick: recap.reshow,
-        }] : []),
-        ...(!complete ? [{
-            key: 'end',
-            label: 'End game',
-            icon: '🏳️',
-            danger: true,
-            onClick: endGame,
-        }] : []),
-    ];
+    const menuOptions = boardMenuOptions(complete, endGame, recap);
 
     // Recap intro: a standalone welcome-back screen shown before the board
     // when it's our turn and moves happened while we were away.
@@ -421,13 +407,13 @@ export default function GameFiresOut({ params }: { params: Promise<{ gameid: uui
                                 specialist={activeFf?.specialist ?? 'generalist'}
                                 directingName={directing !== null ? identityFor(directing).name : null}
                                 showTreat={showTreat}
-                                onTreat={handleTreat}
+                                onTreat={() => sendOwnSpaceAction('treat')}
                                 treatPending={pendingTarget === 'treat'}
                                 showDisposeHazmat={showDisposeHazmat}
-                                onDisposeHazmat={handleDisposeHazmat}
+                                onDisposeHazmat={() => sendOwnSpaceAction('disposeHazmat')}
                                 disposeHazmatPending={pendingTarget === 'disposeHazmat'}
                                 showCrewChange={showCrewChange}
-                                onCrewChange={handleCrewChange}
+                                onCrewChange={specialist => sendOwnSpaceAction('crewChange', specialist)}
                                 crewChangePending={pendingTarget === 'crewChange'}
                             />
                         </ReadOnlyPanel>
@@ -435,11 +421,8 @@ export default function GameFiresOut({ params }: { params: Promise<{ gameid: uui
 
                     {complete && (
                         <GameFinishBanner
-                            message={abandoned
-                                ? abandoned.message
-                                : gameData?.endReason === 'teamwin'
-                                    ? 'The crew rescued everyone! 🎉'
-                                    : gameData?.endDetail ? `${teamEnding}.` : "The crew couldn't make it out in time."}
+                            message={abandoned ? abandoned.message : coopFinishMessage(gameData?.endReason === 'teamwin', gameData,
+                                'The crew rescued everyone! 🎉', "The crew couldn't make it out in time.")}
                             gameId={gameId}
                             gameUrl="firesout"
                             usernameList={usernameList}

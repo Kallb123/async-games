@@ -5,10 +5,10 @@ import { usePathname } from "next/navigation";
 import { useState } from "react";
 import { ISnakesAndLaddersGameDataResponse } from "@/games/SnakesAndLadders/apiModels";
 import { uuidString } from "@/utils/apiModels/GameDataApi";
-import { IGameCommand } from "@/utils/apiModels/GameLogic";
 import type { ICommandResponse } from "@/app/api/game/command/route";
 import GameShell from "@/components/ui/GameShell";
-import { GameOption } from "@/components/ui/GameOptionsMenu";
+import { boardMenuOptions, boardSubtitle, winnerBanner, winnerLine } from "@/utils/ui/gameShell";
+import { YourMove } from "@/components/ui/YourMove";
 import GameScoreboard, { ScoreEntry } from "@/components/ui/GameScoreboard";
 import GameFinishBanner from "@/components/ui/GameFinishBanner";
 import SnakesAndLaddersBoard from "@/games/SnakesAndLadders/components/SnakesAndLaddersBoard";
@@ -17,7 +17,7 @@ import SnakesAndLaddersRollResult, { buildRollResult, RollResult } from "@/games
 import TurnNavControls from "@/components/games/TurnNavControls";
 import TurnRecapScreen from "@/components/games/TurnRecapScreen";
 import { useAuthGuard } from "@/utils/hooks/useAuthGuard";
-import { useTurnNavigation } from "@/utils/hooks/useTurnNavigation";
+import { liveGameView, useTurnNavigation } from "@/utils/hooks/useTurnNavigation";
 import { useTurnRecap } from "@/utils/hooks/useTurnRecap";
 import { useEndGame } from "@/utils/hooks/useEndGame";
 import { useGameData } from "@/utils/hooks/useGameData";
@@ -50,14 +50,7 @@ export default function GameSnakesAndLadders({ params }: { params: Promise<{ gam
 
     const { submitCommand, submitting } = useSubmitCommand<ISnakesAndLaddersGameDataResponse>(gameId, user, setGameData, getGameData, gameData);
 
-    const live = {
-        specificGameState: gameData?.specificGameState,
-        currentTurn: gameData?.currentTurn ?? "",
-        complete: gameData?.complete ?? false,
-        winner: gameData?.winner ?? "",
-        history: gameData?.gameState?.history ?? [],
-    };
-    const nav = useTurnNavigation<ISnakesAndLaddersGameStateResponse>(gameId, live);
+    const nav = useTurnNavigation<ISnakesAndLaddersGameStateResponse>(gameId, liveGameView(gameData));
 
     // "Since you were last here": on open, if turns elapsed since our last move,
     // show the recap intro before the board. Dismissing (or the CTA) reveals it.
@@ -111,18 +104,9 @@ export default function GameSnakesAndLadders({ params }: { params: Promise<{ gam
     const abandoned = abandonedGameStatus(complete, gameData?.endReason, getForfeitedByDisplayName());
 
     // ── Top-bar status line ──────────────────────────────────────────────────
-    let subtitle: React.ReactNode = 'Loading…';
-    if (boardState) {
-        if (abandoned) {
-            subtitle = abandoned.subtitle;
-        } else if (complete) {
-            subtitle = currentUserWon ? '🏆 You won!' : `${getWinnerDisplayName()} won`;
-        } else if (isMyTurn) {
-            subtitle = <><span className="ag-hi">Your move</span> · {bonusRoll ? 'roll again' : 'roll the die'}</>;
-        } else {
-            subtitle = <>{currentTurnUsername}&apos;s move</>;
-        }
-    }
+    const subtitle = boardSubtitle(boardState, abandoned, complete && winnerLine(currentUserWon, getWinnerDisplayName()), () => isMyTurn
+        ? <YourMove>{bonusRoll ? 'roll again' : 'roll the die'}</YourMove>
+        : <>{currentTurnUsername}&apos;s move</>);
 
     // ── Scoreboard: each player's square is their score ──────────────────────
     const scoreEntries: ScoreEntry[] = boardState
@@ -165,21 +149,7 @@ export default function GameSnakesAndLadders({ params }: { params: Promise<{ gam
         });
     };
 
-    const menuOptions: GameOption[] = [
-        ...(recap.hasRecap ? [{
-            key: 'recap',
-            label: 'Show last recap',
-            icon: '🔁',
-            onClick: recap.reshow,
-        }] : []),
-        ...(!complete ? [{
-            key: 'end',
-            label: 'End game',
-            icon: '🏳️',
-            danger: true,
-            onClick: endGame,
-        }] : []),
-    ];
+    const menuOptions = boardMenuOptions(complete, endGame, recap);
 
     // Recap intro: a standalone welcome-back screen shown before the board when
     // it's our turn and moves happened while we were away.
@@ -205,7 +175,7 @@ export default function GameSnakesAndLadders({ params }: { params: Promise<{ gam
                 <GameFinishBanner
                     message={abandoned
                         ? abandoned.message
-                        : currentUserWon ? 'You won! 🎉' : `${getWinnerDisplayName()} won! Better luck next time.`}
+                        : winnerBanner(currentUserWon, getWinnerDisplayName())}
                     gameId={gameId}
                     gameUrl="snakesandladders"
                     usernameList={usernameList}
